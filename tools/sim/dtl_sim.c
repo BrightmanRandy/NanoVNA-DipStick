@@ -49,6 +49,9 @@ enum { TRC_LOGMAG = 0, TRC_SMITH = 3, TRC_SWR = 6, TRC_R = 9, TRC_X = 10 };
 #define CALSTAT_ED 0x01
 #define CALSTAT_ES 0x20
 #define CALSTAT_ER 0x40
+#define CALSTAT_THRU 0x08
+#define CALSTAT_ET 0x80
+#define ETERM_ER 2
 #define REDRAW_PLOT 0x01
 #define REDRAW_ALL  0x02
 #define UI_NORMAL 0
@@ -192,7 +195,7 @@ static void lcd_bulk(int x, int y, int w, int h) {
 //------------------------------------------------------------------------------
 // Simulated world: an antenna (sum of series-RLC resonances) and the cal parts
 //------------------------------------------------------------------------------
-enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE };
+enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE, PART_THRU };   // PART_THRU: a cable from PORT 1 to PORT 2
 // Cable on PORT 1: length, velocity factor, far end (+1 open, -1 short, 0.1 an antenna), loss k*sqrt(MHz) dB per 10 m
 static double cab_len = 10, cab_vf = 0.78, cab_end = 1, cab_k = 0.05, cab_z0 = 50; static int cab_disp;
 static int attached = PART_ANTENNA;
@@ -290,17 +293,27 @@ static void sim_sweep(void) {
     measured[0][i][0] = creal(g); measured[0][i][1] = cimag(g);
   }
 }
+// PORT 2 raw: through a cable about half as strong as a full reflection on PORT 1, delayed (a third
+// of it on the weak issue #72 unit); otherwise leakage about 70 dB down
+static double complex raw_port2(double f) {
+  double gain = attached != PART_THRU ? 3e-4 : real_h == 2 ? 0.02 : weak_uhf && f > 900e6 ? 0.08 : 0.5;
+  return raw_scale * gain * cexp(-I * 2 * M_PI * f * 2.5e-9);
+}
 static void cal_collect(int type) {
   if (cal_frequency0 != frequency0 || cal_frequency1 != frequency1 || cal_sweep_points != sweep_points) {
     cal_status = 0; cal_frequency0 = frequency0; cal_frequency1 = frequency1; cal_sweep_points = sweep_points;
   }
+  if (type == CAL_THRU) cal_status = (cal_status & ~(CALSTAT_ET | CALSTAT_APPLY)) | CALSTAT_THRU;   // as main.c
   for (int i = 0; i < sweep_points; i++) {
-    double complex g = raw_reading(attached, getFrequency(i));
+    double complex g = type == CAL_THRU ? raw_port2(getFrequency(i)) : raw_reading(attached, getFrequency(i));
     cal_data[type][i][0] = creal(g); cal_data[type][i][1] = cimag(g);
   }
   sim_now += 800;
 }
-static void cal_done(void) { cal_status |= CALSTAT_APPLY; }
+static void cal_done(void) {
+  if (cal_status & CALSTAT_THRU) cal_status = (cal_status & ~CALSTAT_THRU) | CALSTAT_ET;   // main.c works out ET from the THRU
+  cal_status |= CALSTAT_APPLY;
+}
 static void dt_sweep_now(freq_t lo, freq_t hi, uint16_t points) {
   set_sweep_points(points); set_sweep_frequency(ST_START, lo); set_sweep_frequency(ST_STOP, hi); sim_sweep();
 }
@@ -997,6 +1010,49 @@ int main(int argc, char **argv) {
     cab_len = 12.0; cab_end = -1; L.cx_err = 0; L.cx_step = 1; l_cx_open();
     expect("a real short at 12 m is still refused at the open step", L.cx_err == L_CX_SHORTED);
     cab_end = 1; L.cx_step = 0;
+    attached = PART_ANTENNA; l_go(LV_MENU, 0);
+  }
+  printf("THRU: the optional fourth calibration step, PORT 1 to PORT 2 (filters, duplexers)\n");
+  {
+    for (int g = 0; g < 4 && L.view != LV_MENU; g++) long_push();
+    L.sel = LM_CAL; push(); L.sel = 0; push();
+    attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
+    expect("HF ALL calibrated", L.view == LV_CAL_DONE && !L.cal_bad);
+    screen("cal_done_thru_key");
+    expect("Calibrated offers THRU", sim_keys[2] && !strcmp(sim_keys[2], "THRU"));
+    properties_t before = slots[0];
+    keyl("THRU"); expect("the THRU step", L.view == LV_CAL_STEP && L.cal_step == 3 && !L.cal_warn);
+    screen("cal_thru");
+    keyl("BACK"); expect("BACK skips it: calibration still on, no THRU", L.view == LV_CAL_DONE && (cal_status & CALSTAT_APPLY) && !(cal_status & CALSTAT_ET));
+    keyl("THRU"); attached = PART_OPEN; keyl("MEASURE");
+    expect("no signal on PORT 2 is caught", L.view == LV_CAL_STEP && L.cal_warn == 5);
+    expect("...and the saved calibration is back on", (cal_status & CALSTAT_APPLY) && !(cal_status & CALSTAT_ET));
+    screen("cal_thru_no_signal");
+    expect("no IGNORE on the THRU step", !sim_keys[1] && !strcmp(sim_keys[3], "AGAIN"));
+    attached = PART_THRU; keyl("AGAIN");
+    expect("THRU saved into the same slot", L.view == LV_CAL_DONE && (slots[0]._cal_status & (CALSTAT_ET | CALSTAT_APPLY)) == (CALSTAT_ET | CALSTAT_APPLY)
+           && slots[0]._cal_frequency0 == 1500000);
+    expect("PORT 1 terms unchanged by the THRU", !memcmp(before._cal_data, slots[0]._cal_data, sizeof before._cal_data[0] * 3));
+    screen("cal_done_thru");
+    keyl("THRU"); push(); expect("THRU again with the jog", L.view == LV_CAL_DONE && (slots[0]._cal_status & CALSTAT_ET));
+    raw_scale = 0.09;                               // the issue #45 unit: small raw signal everywhere
+    keyl("REDO"); attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
+    expect("REDO saved again without a THRU", L.view == LV_CAL_DONE && !(slots[0]._cal_status & CALSTAT_ET));
+    keyl("THRU"); attached = PART_THRU; keyl("MEASURE"); expect("weak unit: THRU accepted", L.view == LV_CAL_DONE && (slots[0]._cal_status & CALSTAT_ET));
+    keyl("THRU"); attached = PART_OPEN; keyl("MEASURE"); expect("weak unit: no cable still caught", L.cal_warn == 5);
+    keyl("BACK"); raw_scale = 1.0;
+    real_h = 2;                                     // the weak issue #72 unit, 800 to 1000 MHz
+    for (int g = 0; g < 4 && L.view != LV_MENU; g++) long_push();
+    L.sel = LM_CAL; push(); L.sel = 2; push();
+    attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
+    expect("issue #72 unit: LoRa/33cm calibrated", L.view == LV_CAL_DONE);
+    keyl("THRU"); attached = PART_THRU; keyl("MEASURE"); expect("issue #72 unit near 1 GHz: THRU accepted", L.view == LV_CAL_DONE && (slots[2]._cal_status & CALSTAT_ET));
+    keyl("THRU"); attached = PART_OPEN; keyl("MEASURE"); expect("issue #72 unit near 1 GHz: no cable caught", L.cal_warn == 5);
+    keyl("BACK"); real_h = 0;
+    sim_flash_bad = 1;
+    keyl("REDO"); attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
+    l_render(); expect("not saved: no THRU key", L.cal_bad && !sim_keys[2]);
+    sim_flash_bad = 0;
     attached = PART_ANTENNA; l_go(LV_MENU, 0);
   }
   fails += golden_finish(argc, argv);
