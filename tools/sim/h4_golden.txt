@@ -3,7 +3,7 @@
 03_cal_setup c41079354d8bed77
 04_cal_open 2731c9d70aff41b3
 05_cal_wrong_part 900bf42ee4937e32
-06_cal_done 146867b8322a0c34
+06_cal_done 8d4404ff6a52d017
 07_cal_open_was_load 28c707214cba8f57
 08_bands_hf 3011633dc53bbae9
 09_check_20m f9c93596cc736bc7
@@ -70,3 +70,6 @@
 70_keys_theme3 081e1690132ef522
 71_keys_theme4 78e122efae232680
 72_cal_not_saved a8ced6eee814dcba
+73_cal_thru 485c9a5004b2ffd3
+74_cal_thru_no_signal 890d66e5b50587c1
+75_cal_done_thru 5d6b1c1c3255274f

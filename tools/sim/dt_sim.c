@@ -52,6 +52,9 @@ enum { TRC_LOGMAG = 0, TRC_SMITH = 3, TRC_SWR = 6, TRC_R = 9, TRC_X = 10 };
 #define CALSTAT_ED 0x01
 #define CALSTAT_ES 0x20
 #define CALSTAT_ER 0x40
+#define CALSTAT_THRU 0x08
+#define CALSTAT_ET 0x80
+#define ETERM_ER 2
 #define REDRAW_PLOT 0x01
 #define REDRAW_ALL  0x02
 #define UI_NORMAL 0
@@ -208,7 +211,7 @@ static void lcd_bulk(int x, int y, int w, int h) {
 //------------------------------------------------------------------------------
 // Simulated world: an antenna (sum of series-RLC resonances) and the cal parts
 //------------------------------------------------------------------------------
-enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE };
+enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE, PART_THRU };   // PART_THRU: a cable from PORT 1 to PORT 2
 // Cable on PORT 1: length, velocity factor, far end (+1 open, -1 short, 0.1 an antenna), loss k*sqrt(MHz) dB per 10 m
 static double cab_len = 10, cab_vf = 0.78, cab_end = 1, cab_k = 0.05, cab_z0 = 50; static int cab_disp;
 static int attached = PART_ANTENNA;
@@ -288,17 +291,27 @@ static void sim_sweep(void) {
     measured[0][i][0] = creal(g); measured[0][i][1] = cimag(g);
   }
 }
+// PORT 2 raw: through a cable about half as strong as PORT 1's tracking, delayed; otherwise leakage 70 dB down
+static double complex raw_port2(double f) {
+  if (attached != PART_THRU) return 3e-4 * cexp(I * f * 1e-7);
+  double gain = weak_all ? 0.05 : weak_uhf && f > 900e6 ? 0.08 : 0.5;
+  return gain * cexp(-I * 2 * M_PI * f * 2.5e-9);
+}
 static void cal_collect(int type) {
   if (cal_frequency0 != frequency0 || cal_frequency1 != frequency1 || cal_sweep_points != sweep_points) {
     cal_status = 0; cal_frequency0 = frequency0; cal_frequency1 = frequency1; cal_sweep_points = sweep_points;
   }
+  if (type == CAL_THRU) cal_status = (cal_status & ~(CALSTAT_ET | CALSTAT_APPLY)) | CALSTAT_THRU;   // as main.c
   for (int i = 0; i < sweep_points; i++) {
-    double complex g = raw_reading(attached, getFrequency(i));
+    double complex g = type == CAL_THRU ? raw_port2(getFrequency(i)) : raw_reading(attached, getFrequency(i));
     cal_data[type][i][0] = creal(g); cal_data[type][i][1] = cimag(g);
   }
   sim_now += 800;
 }
-static void cal_done(void) { cal_status |= CALSTAT_APPLY; }
+static void cal_done(void) {
+  if (cal_status & CALSTAT_THRU) cal_status = (cal_status & ~CALSTAT_THRU) | CALSTAT_ET;   // main.c works out ET from the THRU
+  cal_status |= CALSTAT_APPLY;
+}
 static void dt_sweep_now(freq_t lo, freq_t hi, uint16_t points) {
   set_sweep_points(points); set_sweep_frequency(ST_START, lo); set_sweep_frequency(ST_STOP, hi); sim_sweep();
 }
@@ -1564,6 +1577,51 @@ int main(int argc, char **argv) {
       expect(name, s >= 0 && (c.flags & (DT_CABLE_VALID | DT_CABLE_ALIAS | DT_CABLE_SHORT | DT_CABLE_LOADED)) == DT_CABLE_VALID && fabsf(got - (float)m[i]) < 0.02f * (float)m[i] + 0.03f);
     }
     attached = PART_ANTENNA;
+  }
+  printf("THRU: the optional fourth calibration step, PORT 1 to PORT 2 (filters, duplexers)\n");
+  {
+    dt_band = -1;
+    dt_go(V_CAL_SETUP, 0); dt_select();
+    attached = PART_OPEN; push(); attached = PART_SHORT; push(); attached = PART_LOAD; push();
+    expect_view(V_CAL_DONE, -1);
+    dt_build_model();
+    expect("Calibrated offers THRU, not done yet", M.keys[2] && !strcmp(M.keys[2], "THRU") && !M.cal_thru);
+    properties_t before = slots[0];
+    keyl("THRU"); expect_view(V_CAL_STEP, -1);
+    expect("the THRU step", U.cal_step == 3 && !U.cal_warn);
+    dt_render(); shot("cal_thru"); expect("THRU step fits", !dt_gfx_overflow());
+    keyl("BACK"); expect_view(V_CAL_DONE, -1);
+    expect("BACK skips it: calibration still on, no THRU", (cal_status & CALSTAT_APPLY) && !(cal_status & CALSTAT_ET));
+    keyl("THRU");
+    attached = PART_OPEN; keyl("MEASURE");          // nothing joined to PORT 2
+    expect("no signal on PORT 2 is caught", U.view == V_CAL_STEP && U.cal_warn == 5);
+    expect("...and the saved calibration is back on", (cal_status & CALSTAT_APPLY) && !(cal_status & CALSTAT_ET));
+    dt_build_model();
+    expect("no IGNORE on the THRU step", !strcmp(M.keys[1], "MEASURE AGAIN") && !M.keys[2]);
+    dt_render(); shot("cal_thru_no_signal"); expect("no-signal warning fits", !dt_gfx_overflow());
+    attached = PART_THRU; keyl("MEASURE AGAIN"); expect_view(V_CAL_DONE, -1);
+    expect("THRU saved into the same slot", (slots[0]._cal_status & (CALSTAT_ET | CALSTAT_APPLY)) == (CALSTAT_ET | CALSTAT_APPLY)
+           && slots[0]._cal_frequency0 == 1500000 && slots[0]._cal_sweep_points == 201);
+    expect("PORT 1 terms unchanged by the THRU", !memcmp(before._cal_data, slots[0]._cal_data, sizeof before._cal_data[0] * 3));
+    dt_build_model();
+    expect("Calibrated says THRU", M.cal_thru);
+    dt_render(); shot("cal_done_thru"); expect("Calibrated with THRU fits", !dt_gfx_overflow());
+    keyl("THRU"); attached = PART_THRU; push();     // jog push measures too, and a THRU can be redone
+    expect("THRU again with the jog", U.view == V_CAL_DONE && (slots[0]._cal_status & CALSTAT_ET));
+    weak_all = 1;
+    keyl("THRU"); push();
+    expect("a unit with a small raw signal: THRU still accepted", U.view == V_CAL_DONE && !U.cal_warn);
+    weak_all = 0;
+    keyl("REDO"); expect("REDO starts over without the THRU", U.view == V_CAL_STEP && U.cal_step == 0 && !(cal_status & CALSTAT_ET));
+    attached = PART_OPEN; push(); attached = PART_SHORT; push(); attached = PART_LOAD; push();
+    expect("saved again without a THRU", U.view == V_CAL_DONE && !(slots[0]._cal_status & CALSTAT_ET));
+    sim_flash_bad = 1;
+    dt_go(V_CAL_SETUP, 0); dt_select();
+    attached = PART_OPEN; push(); attached = PART_SHORT; push(); attached = PART_LOAD; push();
+    dt_build_model();
+    expect("not saved: no THRU key, ANTENNA CHECK still the main action", M.cal_save_bad && !strcmp(M.keys[2], "ANTENNA CHECK") && !M.keys[3]);
+    sim_flash_bad = 0;
+    attached = PART_ANTENNA; dt_go(V_MENU, 0); loop_once();
   }
   fails += golden_finish(argc, argv);
   printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "ALL PASSED", fails);
