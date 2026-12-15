@@ -643,6 +643,7 @@ static void dt_build_model(void) {
     M.cal_step = U.cal_step; M.cal_done_mask = U.cal_done; M.cal_warn = U.cal_warn; M.cal_busy = U.cal_busy;
     M.key_wide_last = 1;
     if (U.cal_busy)      dt_set_keys("BACK", "MEASURING", NULL, NULL);
+    else if (U.cal_step == 3 && U.cal_warn) dt_set_keys("BACK", "MEASURE AGAIN", NULL, NULL);   // no IGNORE: a THRU with no signal is no use
     else if (U.cal_warn == 4) dt_set_keys("BACK", "IGNORE", "REDO OPEN", NULL);
     else if (U.cal_warn) dt_set_keys("BACK", "IGNORE", "MEASURE AGAIN", NULL);
     else                 dt_set_keys("BACK", "MEASURE", NULL, NULL);
@@ -666,7 +667,13 @@ static void dt_build_model(void) {
       M.cal_bands = span;
     } else M.cal_bands = "-";
     M.key_wide_last = 1;
-    dt_set_keys("MENU", "REDO", "ANTENNA CHECK", NULL);
+#ifndef DT_V2
+    M.cal_thru = (cal_status & CALSTAT_ET) != 0;
+    if (U.cal_save_bad) dt_set_keys("MENU", "REDO", "ANTENNA CHECK", NULL);   // no THRU on a calibration flash did not keep
+    else dt_set_keys("MENU", "REDO", "THRU", "ANTENNA CHECK");   // THRU: optional PORT 2 step (filters, duplexers)
+#else
+    dt_set_keys("MENU", "REDO", "ANTENNA CHECK", NULL);     // the V2 family's ports measure PORT 1 only
+#endif
     break;
   }
   case V_SETTINGS: {
@@ -1108,18 +1115,24 @@ static uint8_t dt_cal_check(uint8_t step) {
   return 0;
 }
 
+// The slot the calibration being made is saved in
+static int dt_cal_slot(void) {
+#ifdef DT_V2
+  return U.cal_range < DT_CAL_PRESETS ? dt_cal_ranges[U.cal_range].slot : DT_CAL_BAND_SLOT;
+#else
+  return U.cal_range < DT_CAL_PRESETS ? dt_cal_ranges[U.cal_range].slot : 3 + (dt_band & 3);
+#endif
+}
+
 static void dt_cal_advance(void) {
   U.cal_warn = 0;
   U.cal_done |= 1 << U.cal_step;
   if (U.cal_step < 2) { U.cal_step++; U.dirty = true; return; }
-  // All three done: compute and save
+  // All three done (or the THRU after them): compute and save. After a THRU, cal_done()
+  // keeps the PORT 1 terms already worked out and adds only the transmission term (ET).
   cal_done();
-  dt_cal_repair();                           // spikes where the generator changes mode
-#ifdef DT_V2
-  int slot = U.cal_range < DT_CAL_PRESETS ? dt_cal_ranges[U.cal_range].slot : DT_CAL_BAND_SLOT;
-#else
-  int slot = U.cal_range < DT_CAL_PRESETS ? dt_cal_ranges[U.cal_range].slot : 3 + (dt_band & 3);
-#endif
+  if (U.cal_step < 3) dt_cal_repair();       // spikes where the generator changes mode
+  int slot = dt_cal_slot();
   current_props._reserved = 0;               // a new calibration is never "imported"
   U.cal_save_bad = caldata_save(slot) != 0 || !caldata_verify(slot);
   if (U.cal_save_bad) DT_LOG("cal save %d did not verify", slot);
@@ -1132,10 +1145,41 @@ static void dt_cal_redo_open(void) {
   U.dirty = true;
 }
 
+#ifndef DT_V2
+// THRU step: is anything reaching PORT 2? Through a cable, the raw PORT 2 reading is about as
+// strong as PORT 1's reflection tracking (ER); with nothing joined it is leakage, 50 dB or more
+// below. More than half the points 30 dB below ER: no cable. 5, as cal_warn, or 0.
+static uint8_t dt_thru_check(void) {
+  int n = sweep_points, weak = 0;
+  for (int i = 0; i < n; i++) {
+    const float *t = cal_data[CAL_THRU][i], *r = cal_data[ETERM_ER][i];
+    if (t[0] * t[0] + t[1] * t[1] < 0.001f * (r[0] * r[0] + r[1] * r[1])) weak++;
+  }
+  return weak > n / 2 ? 5 : 0;
+}
+
+// From the Calibrated screen: the optional fourth step, PORT 1 joined to PORT 2
+static void dt_thru_begin(void) {
+  U.cal_step = 3; U.cal_done = 7; U.cal_warn = U.cal_busy = 0;
+  dt_go(V_CAL_STEP, 0);
+}
+#endif
+
 static void dt_cal_measure(void) {
   U.cal_busy = 1; U.cal_warn = 0;
   dt_render();                                     // show "measuring" first
   last_button = 0;
+#ifndef DT_V2
+  if (U.cal_step == 3) {
+    cal_collect(CAL_THRU);                         // turns the calibration off until cal_done()
+    U.cal_busy = 0;
+    U.cal_warn = dt_thru_check();
+    if (U.cal_warn) load_properties(dt_cal_slot());   // put back the saved calibration (and any earlier THRU)
+    else dt_cal_advance();
+    U.dirty = true;
+    return;
+  }
+#endif
   cal_collect(dt_cal_type[U.cal_step]);
   U.cal_busy = 0;
   U.cal_warn = dt_cal_check(U.cal_step);
@@ -1427,7 +1471,7 @@ static void dt_back(void) {
     case V_GROUPS:    dt_go(dt_band >= 0 ? V_CHECK : V_MENU, 0); break;
     case V_BANDS:     dt_go(V_GROUPS, U.group); break;
     case V_CAL_SETUP: dt_go(V_MENU, M_CAL); break;
-    case V_CAL_STEP:  dt_go(V_CAL_SETUP, U.cal_range); break;
+    case V_CAL_STEP:  if (U.cal_step == 3) dt_go(V_CAL_DONE, 0); else dt_go(V_CAL_SETUP, U.cal_range); break;
     case V_CAL_DONE:  dt_go(V_MENU, M_CHECK); break;
     case V_SETTINGS:  dt_go(V_MENU, M_SETTINGS); break;
     case V_ABOUT:     dt_go(V_SETTINGS, S_ABOUT); break;
@@ -1885,6 +1929,7 @@ static void dt_key(int k) {
   case V_CAL_STEP:
     if (U.cal_busy) break;
     if (k == 0) dt_back();
+    else if (U.cal_step == 3) dt_cal_measure();     // THRU: MEASURE or MEASURE AGAIN
     else if (U.cal_warn && k == 1) dt_cal_advance();
     else if (U.cal_warn == 4) dt_cal_redo_open();
     else dt_cal_measure();
@@ -1892,7 +1937,12 @@ static void dt_key(int k) {
   case V_CAL_DONE:
     if (k == 0) dt_go(V_MENU, M_CHECK);
     if (k == 1) dt_cal_begin(U.cal_range);
+#ifndef DT_V2
+    if (k == 2) { if (U.cal_save_bad) dt_open_check(); else dt_thru_begin(); }
+    if (k == 3) dt_open_check();
+#else
     if (k == 2) dt_open_check();
+#endif
     break;
   case V_ABOUT:
     dt_back();
