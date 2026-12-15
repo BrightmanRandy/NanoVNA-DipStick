@@ -124,7 +124,7 @@ static struct {
   uint8_t flt_span, flt_cal;             // span index; 0 calibrated with a THRU, 1 no calibration, 2 no THRU
   // Duplexer test: the two frequencies, and which side is joined (0 LOW SIDE, 1 HIGH SIDE)
   freq_t dup_lo, dup_hi;
-  uint8_t dup_side;
+  uint8_t dup_side, dup_zoom;            // dup_zoom: 1 MHz either side of the REJECT frequency only
   const char *kp_err;
 } L;
 
@@ -459,7 +459,14 @@ static void l_flt_apply(void) {
 // Duplexer test: one sweep with at least 1 MHz under LOW and over HIGH, laid out so LOW and HIGH
 // each fall on a sweep point: a notch is narrower than the step, and a point beside it misses it.
 // k steps between LOW and HIGH (even, the most that leaves the 1 MHz), the rest shared either side.
+// ZOOM: 2 MHz around the REJECT frequency, 20 kHz a point on 101, the frequency on the middle one,
+// so a notch narrower than the wide view's step can't hide between points while it is tuned.
 static void l_dup_apply(void) {
+  if (L.dup_zoom) {
+    freq_t fn = L.dup_side ? L.dup_lo : L.dup_hi;
+    l_flt_range(fn - 1000000, fn + 1000000);     // LOW and HIGH are 2 MHz or more (l_kp_enter)
+    return;
+  }
   uint32_t d = L.dup_hi - L.dup_lo, steps = SWEEP_POINTS_MAX - 1;
   uint32_t k = (uint32_t)((uint64_t)steps * d / (d + 2000000u)) & ~1u;
   if (k < 2) k = 2;
@@ -526,11 +533,11 @@ static void l_kp_enter(uint32_t unit) {
   if (L.kp_target >= 3) {                        // duplexer LOW, then HIGH; nothing typed keeps the one before
     freq_t f = L.kp[0] ? l_kp_value(unit) : L.kp_target == 3 ? L.dup_lo : L.dup_hi;
     if (!f) { l_go(back, 0); return; }
-    const char *err = f < 1000000 ? "Too low: 1 MHz or more" : f > FREQUENCY_MAX - 1000000 ? "Too high for this unit" :
+    const char *err = f < 2000000 ? "Too low: 2 MHz or more" : f > FREQUENCY_MAX - 1000000 ? "Too high for this unit" :
                       L.kp_target == 4 && f <= L.dup_lo ? "HIGH must be above LOW" : NULL;
     if (err) { L.kp_err = err; L.live = true; return; }
     if (L.kp_target == 3) { L.dup_lo = f; if (L.dup_hi <= f) L.dup_hi = 0; l_kp_open(4); return; }
-    L.dup_hi = f; L.dup_side = 0;
+    L.dup_hi = f; L.dup_side = 0; L.dup_zoom = 0;
     l_dup_apply();
     l_go(LV_DUP, 0);
     return;
@@ -1079,7 +1086,7 @@ static void l_dup_screen(void) {
     l_text(8, L_BAR_H + 6, 0, 1, C_ACCENT, C_BG, hs ? "PORT 1: HIGH  PORT 2: ANT  LOAD: LOW" : "PORT 1: LOW  PORT 2: ANT  LOAD: HIGH");
     for (int k = 0; k < 4; k++) { plot_printf(b, sizeof b, "%d", -20 * k); l_text(gx - 2, grid[k] - 5, 2, 1, C_MUTED, C_BG, b); }
   }
-  l_keys("MENU", "FREQ", NULL, "NEXT");
+  l_keys("MENU", "FREQ", L.dup_zoom ? "WIDE" : "ZOOM", "NEXT");
   if (L.flt_cal) {
     if (!l_live) l_lines(gx + 4, gy + 22, 1, C_WARN, 14, L.flt_cal == 1 ? "No calibration covers this\nrange. Calibrate it first." :
                                                     "This calibration has no THRU.\nCalibrate, then press THRU.");
@@ -1091,7 +1098,8 @@ static void l_dup_screen(void) {
           gx + (int)((float)(fp - frequency0) / span * (gw - 2)), gx + (int)((float)(fn - frequency0) / span * (gw - 2)));
   int y = gy + gh + 6;
   plot_printf(lab, sizeof lab, "PASS %.3f", ARG_F((float)fp / 1e6f));
-  plot_printf(b, sizeof b, "%.1f dB", ARG_F(l_s21_at(fp)));
+  if (L.dup_zoom) strcpy(b, "WIDE to see");      // PASS is off a zoomed chart
+  else plot_printf(b, sizeof b, "%.1f dB", ARG_F(l_s21_at(fp)));
   l_row(y, lab, b, C_GOOD);
   plot_printf(lab, sizeof lab, "REJECT %.3f", ARG_F((float)fn / 1e6f));
   plot_printf(b, sizeof b, "%.1f dB", ARG_F(l_s21_at(fn)));
@@ -1600,7 +1608,7 @@ static void l_select(void) {
     case LV_CAL_DONE: l_open_check(); break;
     case LV_FILTER: l_kp_open(2); break;           // jog push: type the CENTER
     case LV_FLT_PICK: if (L.sel) l_flt_open(); else l_kp_open(3); break;
-    case LV_DUP: L.dup_side ^= 1; L.dirty = true; break;   // jog push: NEXT side
+    case LV_DUP: L.dup_side ^= 1; if (L.dup_zoom) l_dup_apply(); L.dirty = true; break;   // jog push: NEXT side
     case LV_CHECK: dt_mode_cycle(1); L.dirty = true; break;   // jog push: next MODE (long push or MENU: back)
     case LV_CHART: case LV_SMITH: case LV_ABOUT: l_back(); break;
     case LV_HF: l_hf_zoom(); break;
@@ -1671,9 +1679,10 @@ static void l_key(int k) {
       if (k == 2) l_band_step(1);
       if (k == 3) { if (L.view == LV_CHECK && !l_cal_ok()) l_go(LV_CAL_SETUP, 0); else l_go(LV_BANDS, dt_band >= 0 ? dt_band : 0); }
       break;
-    case LV_DUP:                                    // MENU, FREQ, -, NEXT
+    case LV_DUP:                                    // MENU, FREQ, ZOOM / WIDE, NEXT
       if (k == 0) l_back();
       if (k == 1) l_kp_open(3);
+      if (k == 2) { L.dup_zoom ^= 1; l_dup_apply(); }
       if (k == 3) l_select();
       break;
     case LV_FILTER:                                 // MENU, WIDER, NARROW, CENTER

@@ -1138,8 +1138,27 @@ int main(int argc, char **argv) {
     expect("HIGH SIDE: REJECT at 902 at the floor", l_s21_at(902000000) < -55.0f);
     live_check("duplexer, high side");
     push(); expect("jog push: back to LOW SIDE", L.dup_side == 0);
-    { freq_t f1 = frequency1; keyl("FREQ"); keyl("MHz"); keyl("MHz");
-      expect("FREQ, nothing typed: the same two frequencies", L.view == LV_DUP && L.dup_lo == 902000000 && L.dup_hi == 927000000 && frequency1 == f1); }
+    printf("Duplexer ZOOM: 1 MHz either side of REJECT\n");
+    dup_notch = 927.14e6;                           // the notch tuned off, between two wide points (on a zoom point)
+    loop_once();
+    { freq_t w0 = frequency0, w1 = frequency1; int lo = 0;
+      for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) < l_s21_db(lo)) lo = i;
+      float wide_deep = l_s21_db(lo);
+      keyl("ZOOM");
+      expect("ZOOM: 926 to 928 MHz, 20 kHz a point, 927 on the middle point", L.dup_zoom && frequency0 == 926000000 && frequency1 == 928000000 && getFrequency(50) == 927000000 && getFrequency(1) - getFrequency(0) == 20000);
+      loop_once(); screen("dup_zoom");
+      lo = 0; for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) < l_s21_db(lo)) lo = i;
+      expect("the off-frequency notch, missed between wide points, is found zoomed in", wide_deep > -30.0f && l_s21_db(lo) < -55.0f && getFrequency(lo) == 927140000);
+      expect("the key now says WIDE", sim_keys[2] && !strcmp(sim_keys[2], "WIDE"));
+      live_check("duplexer zoom");
+      dup_notch = 902e6; keyl("NEXT");
+      expect("NEXT while zoomed: around the HIGH SIDE's REJECT, 902", L.dup_side == 1 && L.dup_zoom && frequency0 == 901000000 && frequency1 == 903000000);
+      keyl("NEXT"); keyl("WIDE");
+      expect("WIDE: the whole duplexer again", !L.dup_zoom && frequency0 == w0 && frequency1 == w1);
+      keyl("ZOOM"); }
+    dup_notch = 927e6;
+    keyl("FREQ"); keyl("MHz"); keyl("MHz");
+    expect("FREQ, nothing typed: the same two frequencies, the wide view again", L.view == LV_DUP && L.dup_lo == 902000000 && L.dup_hi == 927000000 && !L.dup_zoom && frequency1 - frequency0 > 25000000);
     keyl("FREQ"); TYPE("910", "MHz"); keyl("BACK");
     expect("a new LOW, then BACK at HIGH: the chart follows LOW", L.view == LV_DUP && L.dup_lo == 910000000 && frequency0 <= 909000000 && frequency0 > 908000000);
     keyl("FREQ"); TYPE("146.34", "MHz"); TYPE("146.94", "MHz");
