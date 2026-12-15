@@ -1169,6 +1169,10 @@ int main(int argc, char **argv) {
       loop_once(); screen("dup_deep");
       keyl("ZOOM"); expect("DEEP stays on through ZOOM", L.dup_deep && L.dup_zoom == 1);
       tap(120, 266); expect("tap again: FAST, the bandwidth put back", !L.dup_deep && config._bandwidth == bw0);
+      jog(1); expect("the rocker turns SLOW, DEEP on", L.dup_deep && config._bandwidth == BANDWIDTH_100);
+      jog(-1); expect("...and off, either way", !L.dup_deep && config._bandwidth == bw0);
+      jog_hold(1, 2000); expect("holding the rocker: one change only", L.dup_deep);
+      jog(1); expect("off again", !L.dup_deep);
       tap(120, 266); keyl("MENU");
       expect("leaving the screen in DEEP puts the bandwidth back", !L.dup_deep && config._bandwidth == bw0 && L.view == LV_MENU);
       L.sel = LM_FILTER; push(); push(); keyl("MHz"); keyl("MHz");

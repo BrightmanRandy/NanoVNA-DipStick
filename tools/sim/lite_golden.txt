@@ -55,9 +55,9 @@
 55_filter_duplexer bd75c1197e49eb6b
 56_filter_no_cal db2310f6d41d2b55
 57_filter_pick 14188ed9a74d32b7
-58_dup_low_side 6fe7c53dd8f6bb9a
-59_dup_high_side ee81f60147d29fe3
-60_dup_zoom 1dc9b0b6939ceaa2
-61_dup_zoom_pass c8143f4545eecdd9
-62_dup_deep 2d073f20bf331c8c
-63_dup_no_cal a71694a88eef08bf
+58_dup_low_side 9f2ff3779092c7af
+59_dup_high_side 493e399afa869a8e
+60_dup_zoom 5706b32f7624f577
+61_dup_zoom_pass d1e7c4cc0d0d5c54
+62_dup_deep 994919b29939d091
+63_dup_no_cal c0cbf44c47ca5fa2

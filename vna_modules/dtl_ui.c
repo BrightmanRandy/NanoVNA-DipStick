@@ -476,7 +476,7 @@ static void l_dup_apply(void) {
   freq_t lo = L.dup_lo > a + FREQUENCY_MIN ? L.dup_lo - a : FREQUENCY_MIN;
   l_flt_range(lo, lo + steps * st);
 }
-// SLOW / DEEP: ten times the listening at each point, about 10 dB less noise under a notch, a sweep
+// SLOW / DEEP (the rocker either way, or a tap on its row): ten times the listening at each point, about 10 dB less noise under a notch, a sweep
 // about ten times slower. Set directly (not saved), and put back when it ends or the screen is left.
 static void l_dup_deep(bool on) {
   if (on == L.dup_deep) return;
@@ -1100,7 +1100,7 @@ static void l_dup_screen(void) {
   }
   static const char *const zoom_key[3] = {"ZOOM", "PASS", "WIDE"};   // what the key does next
   l_keys("MENU", "FREQ", zoom_key[L.dup_zoom], "NEXT");
-  { int lw = l_text(8, gy + gh + 46, 0, 1, C_MUTED, C_BG, "SWEEP (TAP)");
+  { int lw = l_text(8, gy + gh + 46, 0, 1, C_MUTED, C_BG, "SWEEP (JOG)");
     l_textf(L_W - 8, gy + gh + 46, 2, 1, C_ACCENT, C_BG, L_W - 24 - lw, L.dup_deep ? "SLOW, DEEP" : "FAST"); }
   if (L.flt_cal) {
     if (!l_live) l_lines(gx + 4, gy + 22, 1, C_WARN, 14, L.flt_cal == 1 ? "No calibration covers this\nrange. Calibrate it first." :
@@ -1645,6 +1645,7 @@ static void l_move(int dir) {
   if (n) { L.sel = (L.sel + n + dir) % n; L.dfu_armed = 0; L.dirty = true; return; }
   switch (L.view) {
     case LV_CHECK: l_band_step(dir); break;
+    case LV_DUP: l_dup_deep(!L.dup_deep); break;   // the rocker either way: FAST <-> SLOW, DEEP
     case LV_CHART: case LV_SMITH: case LV_HF: case LV_FILTER: L.marker += dir * (sweep_points > 60 ? 2 : 1); L.live = true; break;
     case LV_TUNE: {
       freq_t st = l_tune_steps[L.tune_step], f = L.tune_f;
@@ -1801,7 +1802,7 @@ static void l_touch(int x, int y) {
 // Keep band and coax selection at one step per press.
 #define L_HOLD_DELAY MS2ST(400)
 static void l_jog_hold(int d) {
-  if (L.view == LV_CHECK || L.view == LV_CABLE) return;
+  if (L.view == LV_CHECK || L.view == LV_CABLE || L.view == LV_DUP) return;   // one step per press
   systime_t t0 = chVTGetSystemTimeX(), last = t0;
   int n = 0;
   if (L.dirty || L.live) l_render();
