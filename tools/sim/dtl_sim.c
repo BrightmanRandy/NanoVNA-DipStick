@@ -195,7 +195,10 @@ static void lcd_bulk(int x, int y, int w, int h) {
 //------------------------------------------------------------------------------
 // Simulated world: an antenna (sum of series-RLC resonances) and the cal parts
 //------------------------------------------------------------------------------
-enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE, PART_THRU };   // PART_THRU: a cable from PORT 1 to PORT 2
+enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE, PART_THRU, PART_DUPLEX };
+// PART_THRU: a cable from PORT 1 to PORT 2. PART_DUPLEX: one side of a duplexer between the ports,
+// about 1.2 dB loss away from dup_notch, and a notch there down to the unit's floor (dup_floor)
+static double dup_notch = 903e6, dup_floor = 1e-3;
 // Cable on PORT 1: length, velocity factor, far end (+1 open, -1 short, 0.1 an antenna), loss k*sqrt(MHz) dB per 10 m
 static double cab_len = 10, cab_vf = 0.78, cab_end = 1, cab_k = 0.05, cab_z0 = 50; static int cab_disp;
 static int attached = PART_ANTENNA;
@@ -213,6 +216,7 @@ static double complex part_gamma(int part, double f) {
     case PART_OPEN: case PART_NOTHING: return 1;
     case PART_SHORT: return -1;
     case PART_LOAD: return 0;
+    case PART_THRU: case PART_DUPLEX: return 0.05;    // PORT 1 sees a matched path
     case PART_CABLE: {
       double loss_db = cab_k * sqrt(f / 1e6) * cab_len / 10;          // one way
       // Real coax: skin-effect loss comes with an equal extra phase lag (alpha = beta_extra, in nepers)
@@ -284,6 +288,14 @@ static double complex raw_reading(int part, double f) {
   return raw_scale * (gain * part_gamma(part, f) * cexp(-I * 2 * M_PI * f * 1.2e-9) + 0.02);
 }
 
+// Calibrated S21 of what joins the ports
+static double complex part_s21(double f) {
+  if (attached == PART_THRU) return 1;
+  if (attached != PART_DUPLEX) return 3e-5;
+  double d = (f - dup_notch) / 1e6;
+  return 0.87 * d / (d - I * 0.3) + dup_floor;
+}
+static double complex raw_port2(double f);
 static int glitch;
 static void sim_sweep(void) {
   for (int i = 0; i < sweep_points; i++) {
@@ -291,6 +303,8 @@ static void sim_sweep(void) {
     double complex g = (cal_status & CALSTAT_APPLY) ? part_gamma(attached, f) : raw_reading(attached, f);
     if (glitch && sweep_points > 50 && (i == 23 || i == 117)) g = -g;   // one-point spikes, as at a generator mode change
     measured[0][i][0] = creal(g); measured[0][i][1] = cimag(g);
+    double complex t = (cal_status & CALSTAT_APPLY) ? part_s21(f) : raw_port2(f);
+    measured[1][i][0] = creal(t); measured[1][i][1] = cimag(t);
   }
 }
 // PORT 2 raw: through a cable about half as strong as a full reflection on PORT 1, delayed (a third
@@ -755,7 +769,7 @@ int main(int argc, char **argv) {
   }
   // issue #97: the settings live under Settings, as on the H4
   for (int g = 0; g < 4 && L.view != LV_MENU; g++) long_push();
-  expect("main menu: the screens, Calibrate, then Settings", l_list_len() == LM_MAIN_N && !strcmp(l_menu_label(LM_MAIN_N - 1), "Settings") && LM_MAIN_N <= L_ROWS + 1);
+  expect("main menu: the screens, Calibrate, then Settings", l_list_len() == LM_MAIN_N && !strcmp(l_menu_label(LM_MAIN_N - 1), "Settings") && LM_MAIN_N <= L_ROWS + 2);   // two past one screen: Smith Chart and Filter Chart on the Smith build
   L.sel = LM_SET; push(); expect("Settings opens its own list", L.view == LV_SETTINGS && L.sel == 0 && l_list_len() == LM_SET_N);
   expect("Settings lists Generator to About", !strcmp(l_set_label(0), "Generator") && !strcmp(l_set_label(LM_SET_N - 1), "About"));
   long_push(); expect("long push in Settings: the main menu, on Settings", L.view == LV_MENU && L.sel == LM_SET);
@@ -857,14 +871,15 @@ int main(int argc, char **argv) {
     l_open_band(5); l_go(LV_CHECK, 0); loop_once(); loop_once();   // its SWR graph reaches into that strip
     long_push(); expect("back on the menu", L.view == LV_MENU);
     int ink = 0; for (int y = y0; y < L_KEYS_Y; y++) for (int x = 0; x < L_W; x++) if (fb[y][x][0] | fb[y][x][1] | fb[y][x][2]) ink++;
-#ifdef DT_LITE_SMITH
-    expect("under the list: only MORE BELOW (Settings is the ninth row on the Smith build, issue #118)", ink > 0 && LM_MAIN_N > L_ROWS);
+    // The main menu is longer than one screen on both builds (Smith from issue #118, both since the
+    // Filter Chart): under the list only MORE BELOW, and the last row scrolls Settings into view
+    expect("under the list: only MORE BELOW (the menu is longer than one screen)", ink > 0 && LM_MAIN_N > L_ROWS);
     { L.sel = LM_MAIN_N - 1; L.dirty = true; l_render();
       expect("at the last row the list has scrolled and Settings is on screen", L.top == LM_MAIN_N - L_ROWS && L.sel == LM_SET);
-      screen("menu_more_above"); L.sel = 0; L.top = 0; L.dirty = true; l_render(); }
-#else
-    expect("nothing left over from Antenna Check under the list", ink == 0 && LM_MAIN_N <= L_ROWS);
+#ifdef DT_LITE_SMITH
+      screen("menu_more_above");                   // (only here, so the plain build's screenshot numbers stay as they were)
 #endif
+      L.sel = 0; L.top = 0; L.dirty = true; l_render(); }
     screen("menu_strip_clear");
     L.sel = 0; L.top = 0; L.dirty = true; l_render();
     uint8_t fl = L_CFG_FLAGS, bd = L_CFG_BAND;
@@ -1054,6 +1069,108 @@ int main(int argc, char **argv) {
     l_render(); expect("not saved: no THRU key", L.cal_bad && !sim_keys[2]);
     sim_flash_bad = 0;
     attached = PART_ANTENNA; l_go(LV_MENU, 0);
+  }
+  printf("Filter Chart: S21 through a duplexer, PORT 1 to PORT 2\n");
+  {
+#define TOMENU() for (int g = 0; g < 4 && L.view != LV_MENU; g++) long_push()
+#define TYPE(str, unit) do { for (const char *c_ = (str); *c_; c_++) l_kp_press(*c_); keyl(unit); } while (0)
+    TOMENU(); L.sel = LM_CAL; push(); L.sel = 2; push();              // LoRa/33cm, no THRU yet
+    attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
+    expect("LoRa/33cm calibrated without a THRU", L.view == LV_CAL_DONE && !(slots[2]._cal_status & CALSTAT_ET));
+    TOMENU(); expect("Filter Chart is on the main menu", !strcmp(l_menu[LM_FILTER], "Filter Chart") && LM_FILTER < LM_MAIN_N);
+    L.sel = LM_FILTER; push(); L.sel = 1; push(); expect("Filter Chart opens", L.view == LV_FILTER);
+    keyl("CENTER"); expect("CENTER opens the number pad", L.view == LV_KEYPAD && L.kp_target == 2);
+    screen("filter_keypad");
+    TYPE("915", "MHz");
+    expect("915 MHz, 50 MHz wide", L.view == LV_FILTER && frequency0 == 890000000 && frequency1 == 940000000);
+    expect("no THRU in the calibration: said so", L.flt_cal == 2);
+    attached = PART_DUPLEX; loop_once(); screen("filter_no_thru");
+    TOMENU(); L.sel = LM_CAL; push(); L.sel = 2; push();
+    attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
+    keyl("THRU"); attached = PART_THRU; keyl("MEASURE");
+    expect("LoRa/33cm calibrated with a THRU", L.view == LV_CAL_DONE && (slots[2]._cal_status & CALSTAT_ET));
+    TOMENU(); L.sel = LM_FILTER; push(); L.sel = 1; push();
+    expect("Filter Chart keeps 915 MHz and finds the THRU", L.view == LV_FILTER && frequency0 == 890000000 && L.flt_cal == 0);
+    attached = PART_THRU; loop_once();
+    expect("through the THRU cable: 0 dB", fabsf(l_s21_db(sweep_points / 2)) < 0.1f);
+    attached = PART_DUPLEX; loop_once(); screen("filter_duplexer");
+    { int lo = 0; for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) < l_s21_db(lo)) lo = i;
+      expect("the notch is found at 903 MHz", fabsf((float)getFrequency(lo) - 903e6f) <= 260000.0f);
+      expect("...down at the unit's floor, about -60 dB", l_s21_db(lo) < -55.0f && l_s21_db(lo) > -62.0f);
+      int hi = 0; for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) > l_s21_db(hi)) hi = i;
+      expect("least loss about 1.2 dB", l_s21_db(hi) < -1.0f && l_s21_db(hi) > -1.4f); }
+    live_check("filter chart");
+    int m0 = L.marker; jog(1); expect("the jog moves the marker", L.marker != m0);
+    tap(L_CHART_X + (L_CHART_W - 1) / 2, 150); expect("a tap on the chart moves the marker to the middle", abs(L.marker - sweep_points / 2) <= 1);
+    tap(120, 246); expect("a tap on the CENTER line opens the number pad", L.view == LV_KEYPAD && L.kp_target == 2); keyl("BACK");
+    keyl("NARROW"); expect("NARROW: 20 MHz around 915", frequency0 == 905000000 && frequency1 == 925000000);
+    for (int k = 0; k < 10; k++) keyl("NARROW");
+    expect("narrowest is 0.5 MHz", frequency1 - frequency0 == 500000);
+    for (int k = 0; k < 12; k++) keyl("WIDER");
+    expect("widest is 200 MHz", frequency1 - frequency0 == 200000000);
+    expect("815 to 1015 MHz: no calibration covers it", L.flt_cal == 1);
+    loop_once(); screen("filter_no_cal");
+    keyl("NARROW"); keyl("NARROW"); expect("back inside LoRa/33cm", L.flt_cal == 0);
+    keyl("CENTER"); TYPE("5", "kHz"); expect("5 kHz refused", L.view == LV_KEYPAD && L.kp_err);
+    keyl("BACK"); expect("BACK from the pad: the chart, unchanged", L.view == LV_FILTER && frequency0 == 890000000 && frequency1 == 940000000);
+    push(); expect("jog push opens the number pad too", L.view == LV_KEYPAD && L.kp_target == 2);
+    keyl("BACK"); keyl("MENU"); expect("MENU: back to the menu on Filter Chart", L.view == LV_MENU && L.sel == LM_FILTER);
+    printf("Duplexer test: LOW and HIGH, then each side\n");
+    TOMENU(); L.sel = LM_FILTER; push();
+    expect("Filter Chart offers the duplexer test and the free chart", L.view == LV_FLT_PICK && l_list_len() == 2);
+    screen("filter_pick");
+    push(); expect("Duplexer test asks for LOW first", L.view == LV_KEYPAD && L.kp_target == 3);
+    keyl("BACK"); expect("BACK with nothing yet: the choice again", L.view == LV_FLT_PICK);
+    push(); TYPE("902", "MHz"); expect("then HIGH", L.view == LV_KEYPAD && L.kp_target == 4 && L.dup_lo == 902000000);
+    TYPE("900", "MHz"); expect("HIGH under LOW is refused", L.view == LV_KEYPAD && L.kp_err && !L.dup_hi);
+    l_kp_press('<'); l_kp_press('<'); l_kp_press('<'); TYPE("927", "MHz");
+    expect("LOW SIDE: at least 1 MHz under LOW and over HIGH", L.view == LV_DUP && !L.dup_side && frequency0 <= 901000000 && frequency1 >= 928000000 && frequency1 - frequency0 < 30000000);
+    { int on_lo = 0, on_hi = 0; for (int i = 0; i < sweep_points; i++) { on_lo |= getFrequency(i) == 902000000; on_hi |= labs((long)getFrequency(i) - 927000000L) < 200; }
+      expect("LOW and HIGH each fall on a sweep point", on_lo && on_hi); }
+    expect("calibrated with a THRU", L.flt_cal == 0);
+    attached = PART_DUPLEX; dup_notch = 927e6; loop_once(); screen("dup_low_side");
+    expect("LOW SIDE: PASS at 902 about 1.2 dB", l_s21_at(902000000) > -1.5f && l_s21_at(902000000) < -1.0f);
+    expect("LOW SIDE: REJECT at 927 at the floor", l_s21_at(927000000) < -55.0f);
+    live_check("duplexer, low side");
+    { freq_t f0 = frequency0; keyl("NEXT"); expect("NEXT: HIGH SIDE, the same sweep", L.view == LV_DUP && L.dup_side == 1 && frequency0 == f0); }
+    dup_notch = 902e6; loop_once(); screen("dup_high_side");
+    expect("HIGH SIDE: PASS at 927 about 1.2 dB", l_s21_at(927000000) > -1.5f && l_s21_at(927000000) < -1.0f);
+    expect("HIGH SIDE: REJECT at 902 at the floor", l_s21_at(902000000) < -55.0f);
+    live_check("duplexer, high side");
+    push(); expect("jog push: back to LOW SIDE", L.dup_side == 0);
+    printf("Duplexer ZOOM: 1 MHz either side of REJECT\n");
+    dup_notch = 927.14e6;                           // the notch tuned off, between two wide points (on a zoom point)
+    loop_once();
+    { freq_t w0 = frequency0, w1 = frequency1; int lo = 0;
+      for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) < l_s21_db(lo)) lo = i;
+      float wide_deep = l_s21_db(lo);
+      keyl("ZOOM");
+      expect("ZOOM: 926 to 928 MHz, 20 kHz a point, 927 on the middle point", L.dup_zoom && frequency0 == 926000000 && frequency1 == 928000000 && getFrequency(50) == 927000000 && getFrequency(1) - getFrequency(0) == 20000);
+      loop_once(); screen("dup_zoom");
+      lo = 0; for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) < l_s21_db(lo)) lo = i;
+      expect("the off-frequency notch, missed between wide points, is found zoomed in", wide_deep > -30.0f && l_s21_db(lo) < -55.0f && getFrequency(lo) == 927140000);
+      expect("the key now says WIDE", sim_keys[2] && !strcmp(sim_keys[2], "WIDE"));
+      live_check("duplexer zoom");
+      dup_notch = 902e6; keyl("NEXT");
+      expect("NEXT while zoomed: around the HIGH SIDE's REJECT, 902", L.dup_side == 1 && L.dup_zoom && frequency0 == 901000000 && frequency1 == 903000000);
+      keyl("NEXT"); keyl("WIDE");
+      expect("WIDE: the whole duplexer again", !L.dup_zoom && frequency0 == w0 && frequency1 == w1);
+      keyl("ZOOM"); }
+    dup_notch = 927e6;
+    keyl("FREQ"); keyl("MHz"); keyl("MHz");
+    expect("FREQ, nothing typed: the same two frequencies, the wide view again", L.view == LV_DUP && L.dup_lo == 902000000 && L.dup_hi == 927000000 && !L.dup_zoom && frequency1 - frequency0 > 25000000);
+    keyl("FREQ"); TYPE("910", "MHz"); keyl("BACK");
+    expect("a new LOW, then BACK at HIGH: the chart follows LOW", L.view == LV_DUP && L.dup_lo == 910000000 && frequency0 <= 909000000 && frequency0 > 908000000);
+    keyl("FREQ"); TYPE("146.34", "MHz"); TYPE("146.94", "MHz");
+    { int on_lo = 0, on_hi = 0; for (int i = 0; i < sweep_points; i++) { on_lo |= getFrequency(i) == 146340000; on_hi |= labs((long)getFrequency(i) - 146940000L) < 200; }
+      expect("a 2 m duplexer, 600 kHz apart: both on sweep points, 1 MHz either side", on_lo && on_hi && frequency0 <= 145340000 && frequency1 >= 147940000); }
+    keyl("FREQ"); TYPE("1200", "MHz"); TYPE("1250", "MHz");
+    expect("outside every calibration: said so", L.view == LV_DUP && L.flt_cal == 1);
+    loop_once(); screen("dup_no_cal");
+    keyl("MENU"); expect("MENU: the main menu, on Filter Chart", L.view == LV_MENU && L.sel == LM_FILTER);
+    attached = PART_ANTENNA;
+#undef TOMENU
+#undef TYPE
   }
   fails += golden_finish(argc, argv);
   printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "ALL PASSED", fails);

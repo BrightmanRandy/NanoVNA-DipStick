@@ -1,4 +1,4 @@
-01_menu 8437f05d4703bc61
+01_menu eeb8f033349c9f5b
 02_cal_setup 6830f72bf1b1d314
 03_cal_open ab178ff035c319be
 04_cal_redo_open c1a269d392a7259b
@@ -33,13 +33,13 @@
 33_about ea17012287cad08d
 34_bands d139fe80c31bfead
 35_menu_power_on 1998a95f94618207
-36_menu_battery 4a10f5651c43289c
-37_menu_battery_full 47c824be465dee93
+36_menu_battery 2c5cb8e9aca94b96
+37_menu_battery_full ce8898c4877ec8fd
 38_check_battery_gmrs ae7ee15abb7fd6e6
 39_check_battery_low db669bfac5affa03
 40_check_battery_empty 51685c1f887e4766
 41_check_no_battery_reading 43c5fc3100e3e4e6
-42_menu_strip_clear 716c13346179944b
+42_menu_strip_clear 5b8679dab870c425
 43_keypad_target 6d1ba9bf51b07d02
 44_keypad_target_error 3d1b768048a6d133
 45_keypad_tune 196ac0935f2ccecb
@@ -50,3 +50,12 @@
 50_cal_thru bb523d7871c0f618
 51_cal_thru_no_signal 1161283c95a8a797
 52_cal_done_thru 80d0a91564595362
+53_filter_keypad 8f0c98fc4f7ba348
+54_filter_no_thru a3b6afc9c6071ada
+55_filter_duplexer bd75c1197e49eb6b
+56_filter_no_cal db2310f6d41d2b55
+57_filter_pick 14188ed9a74d32b7
+58_dup_low_side d148766895e453df
+59_dup_high_side d09f8f7b1ad1b416
+60_dup_zoom 5bd3b8670ccf697e
+61_dup_no_cal e56f02c0da8a832a
