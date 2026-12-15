@@ -88,7 +88,7 @@ static const l_calrange_t l_cal_ranges[] = {
 };
 #define L_CAL_PRESETS 4
 static const uint8_t l_cal_type[3] = {CAL_OPEN, CAL_SHORT, CAL_LOAD};
-static const char *const l_cal_part[3] = {"OPEN", "SHORT", "LOAD"};
+static const char *const l_cal_part[4] = {"OPEN", "SHORT", "LOAD", "THRU"};   // THRU: optional, after the three are saved
 
 static const struct { const char *name; float vf; } l_coax[] = {
   {"RG-58", 0.66f}, {"RG-8X", 0.78f}, {"RG-213", 0.66f}, {"LMR-240", 0.84f}, {"LMR-400", 0.85f},
@@ -596,16 +596,36 @@ static void l_cal_begin(uint8_t r) {
 static void l_cal_advance(void) {
   L.cal_warn = 0;
   if (L.cal_step < 2) { L.cal_step++; L.dirty = true; return; }
-  cal_done();
-  dt_cal_repair();
+  cal_done();                                // after a THRU: keeps the PORT 1 terms, adds only ET
+  if (L.cal_step < 3) dt_cal_repair();
   uint8_t slot = l_cal_ranges[L.cal_range].slot;
   current_props._reserved = 0;
   L.cal_bad = caldata_save(slot) != 0 || !caldata_verify(slot);
   l_go(LV_CAL_DONE, 0);
 }
 
+// THRU step: anything reaching PORT 2? Through a cable the raw PORT 2 reading is about as strong
+// as PORT 1's reflection tracking (ER); with nothing joined it is leakage, far below. More than
+// half the points 30 dB below ER: no cable (5, as cal_warn).
+static uint8_t l_thru_check(void) {
+  int n = sweep_points, weak = 0;
+  for (int i = 0; i < n; i++) {
+    const float *t = cal_data[CAL_THRU][i], *r = cal_data[ETERM_ER][i];
+    if (t[0] * t[0] + t[1] * t[1] < 0.001f * (r[0] * r[0] + r[1] * r[1])) weak++;
+  }
+  return weak > n / 2 ? 5 : 0;
+}
+
 static void l_cal_measure(void) {
   l_busy();
+  if (L.cal_step == 3) {
+    cal_collect(CAL_THRU);                         // calibration off until cal_done()
+    L.cal_warn = l_thru_check();
+    if (L.cal_warn) load_properties(l_cal_ranges[L.cal_range].slot);   // put the saved one back
+    else l_cal_advance();
+    L.dirty = true;
+    return;
+  }
   cal_collect(l_cal_type[L.cal_step]);
   L.cal_warn = l_cal_check(L.cal_step);
   if (!L.cal_warn) l_cal_advance();
@@ -1197,18 +1217,24 @@ static void l_cal_step_screen(void) {
   char b[40];
   l_title("CALIBRATE", l_cal_ranges[L.cal_range].name);
   l_fill(0, L_BAR_H, L_W, L_KEYS_Y - L_BAR_H, C_BG);
-  plot_printf(b, sizeof b, "Step %d of 3", L.cal_step + 1);
+  bool thru = L.cal_step == 3;
+  if (thru) strcpy(b, "Optional");
+  else plot_printf(b, sizeof b, "Step %d of 3", L.cal_step + 1);
   l_text(8, 26, 0, 1, C_MUTED, C_BG, b);
-  l_text(8, 46, 0, 1, C_TEXT, C_BG, "Attach the");
+  l_text(8, 46, 0, 1, C_TEXT, C_BG, thru ? "Connect the" : "Attach the");
   l_text(8, 66, 0, 4, C_ACCENT, C_BG, l_cal_part[L.cal_step]);
-  l_lines(8, 112, 1, C_MUTED, 12, "On PORT 1 (CH0), finger-tight,\nthen MEASURE.");
-  for (int i = 0; i < 3; i++) {
-    int y = 148 + i * 26;
+  l_lines(8, 112, 1, C_MUTED, 12, thru ? "PORT 1 (CH0) to PORT 2 (CH1)\nwith one cable, then MEASURE." : "On PORT 1 (CH0), finger-tight,\nthen MEASURE.");
+  for (int i = thru ? 3 : 0; i < (thru ? 4 : 3); i++) {
+    int y = 148 + (thru ? 0 : i * 26);
     pixel_t c = i < L.cal_step ? C_GOOD : i == L.cal_step ? C_ACCENT : C_MUTED;
     l_text(16, y, 0, 2, c, C_BG, l_cal_part[i]);
     l_text(L_W - 16, y + 4, 2, 1, c, C_BG, i < L.cal_step ? "done" : i == L.cal_step ? "now" : "");
   }
-  if (L.cal_warn) {
+  if (thru) {
+    if (L.cal_warn) l_lines(8, 232, 1, C_WARN, 12, "No signal on PORT 2.\nCheck the cable.");
+    else l_lines(8, 232, 1, C_MUTED, 12, "For tests through PORT 2.\nBACK skips it.");
+    l_keys("BACK", NULL, NULL, L.cal_warn ? "AGAIN" : "MEASURE");   // no IGNORE: no signal is no THRU
+  } else if (L.cal_warn) {
     static const char *const looks[5] = {"", "an OPEN", "a SHORT", "a LOAD", "a LOAD"};
     if (L.cal_warn == 4) {
       l_lines(8, 232, 1, C_WARN, 12, L.cal_step == 2 ? "OPEN and LOAD read alike:\nredo OPEN." : "The OPEN step read a LOAD:\nredo OPEN.");
@@ -1231,8 +1257,9 @@ static void l_cal_done_screen(void) {
     l_text(8, 30, 0, 3, C_GOOD, C_BG, "Calibrated");
     l_text(8, 70, 0, 2, C_TEXT, C_BG, l_cal_ranges[L.cal_range].name);
     l_lines(8, 96, 1, C_MUTED, 12, "Every band in this range now\nuses it.");
+    if (cal_status & CALSTAT_ET) l_text(8, 128, 0, 1, C_GOOD, C_BG, "With THRU to PORT 2.");
   }
-  l_keys("MENU", "REDO", NULL, "CHECK");
+  l_keys("MENU", "REDO", L.cal_bad ? NULL : "THRU", "CHECK");
 }
 
 static void l_about_screen(void) {
@@ -1309,7 +1336,11 @@ static void l_back(void) {
   switch (L.view) {
     case LV_TUNE: l_tune_leave(); l_go(LV_MENU, LM_TUNE); break;
     case LV_HF: if (dt_band >= 0) dt_select_band(dt_band); l_go(LV_MENU, LM_HF); break;
-    case LV_CAL_STEP: if (dt_band >= 0) dt_select_band(dt_band); l_go(LV_CAL_SETUP, L.cal_range); break;
+    case LV_CAL_STEP:
+      if (L.cal_step == 3) { l_go(LV_CAL_DONE, 0); break; }   // THRU skipped: the saved calibration stands
+      if (dt_band >= 0) dt_select_band(dt_band);
+      l_go(LV_CAL_SETUP, L.cal_range);
+      break;
     case LV_KEYPAD: l_go(L.kp_target ? LV_CHECK : LV_TUNE, 0); break;   // (Tune Mode keeps running under its number pad)
     case LV_COAX:
       if (L.cx_step == 1 || L.cx_step == 2) { L.cx_step--; L.cx_err = 0; L.dirty = true; break; }
@@ -1492,12 +1523,13 @@ static void l_key(int k) {
       break;
     case LV_CAL_STEP:
       if (k == 0) l_back();
-      if (k == 1 && L.cal_warn) l_cal_advance();
+      if (k == 1 && L.cal_warn && L.cal_step < 3) l_cal_advance();
       if (k == 3) l_select();
       break;
-    case LV_CAL_DONE:                               // MENU, REDO, -, CHECK
+    case LV_CAL_DONE:                               // MENU, REDO, THRU, CHECK
       if (k == 0) l_back();
       if (k == 1) l_cal_begin(L.cal_range);
+      if (k == 2 && !L.cal_bad) { L.cal_step = 3; L.cal_warn = 0; l_go(LV_CAL_STEP, 0); }
       if (k == 3) l_open_check();
       break;
     case LV_ABOUT: if (k == 0) l_back(); break;

@@ -3,7 +3,7 @@
 03_cal_open ab178ff035c319be
 04_cal_redo_open c1a269d392a7259b
 05_cal_wrong_part c19fcb663873bd9d
-06_cal_done fba7938f5388d9e8
+06_cal_done 4b3c629dff5887d0
 07_check_20m 4e611e0325327fdd
 08_check_on_target 7c86dbfb3323dcd7
 09_check_no_load 141bd7f9d2f2a155
@@ -46,3 +46,7 @@
 46_adsb_cal_setup 5e6d5de81ee8c5e7
 47_adsb_check_1090 a7fe520f4fba9d8c
 48_cable_2ft c82b21ed64c9e6a7
+49_cal_done_thru_key 4b3c629dff5887d0
+50_cal_thru bb523d7871c0f618
+51_cal_thru_no_signal 1161283c95a8a797
+52_cal_done_thru 80d0a91564595362
