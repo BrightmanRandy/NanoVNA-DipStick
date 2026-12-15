@@ -54,3 +54,7 @@
 54_filter_no_thru a3b6afc9c6071ada
 55_filter_duplexer bd75c1197e49eb6b
 56_filter_no_cal db2310f6d41d2b55
+57_filter_pick 14188ed9a74d32b7
+58_dup_low_side 34519189c319f64d
+59_dup_high_side 9dacc153b324f0f0
+60_dup_no_cal b35cd7e88d8a8dc4

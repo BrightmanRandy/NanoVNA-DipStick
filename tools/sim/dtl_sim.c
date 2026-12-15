@@ -1078,7 +1078,7 @@ int main(int argc, char **argv) {
     attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
     expect("LoRa/33cm calibrated without a THRU", L.view == LV_CAL_DONE && !(slots[2]._cal_status & CALSTAT_ET));
     TOMENU(); expect("Filter Chart is on the main menu", !strcmp(l_menu[LM_FILTER], "Filter Chart") && LM_FILTER < LM_MAIN_N);
-    L.sel = LM_FILTER; push(); expect("Filter Chart opens", L.view == LV_FILTER);
+    L.sel = LM_FILTER; push(); L.sel = 1; push(); expect("Filter Chart opens", L.view == LV_FILTER);
     keyl("CENTER"); expect("CENTER opens the number pad", L.view == LV_KEYPAD && L.kp_target == 2);
     screen("filter_keypad");
     TYPE("915", "MHz");
@@ -1089,7 +1089,7 @@ int main(int argc, char **argv) {
     attached = PART_OPEN; keyl("MEASURE"); attached = PART_SHORT; keyl("MEASURE"); attached = PART_LOAD; keyl("MEASURE");
     keyl("THRU"); attached = PART_THRU; keyl("MEASURE");
     expect("LoRa/33cm calibrated with a THRU", L.view == LV_CAL_DONE && (slots[2]._cal_status & CALSTAT_ET));
-    TOMENU(); L.sel = LM_FILTER; push();
+    TOMENU(); L.sel = LM_FILTER; push(); L.sel = 1; push();
     expect("Filter Chart keeps 915 MHz and finds the THRU", L.view == LV_FILTER && frequency0 == 890000000 && L.flt_cal == 0);
     attached = PART_THRU; loop_once();
     expect("through the THRU cable: 0 dB", fabsf(l_s21_db(sweep_points / 2)) < 0.1f);
@@ -1115,6 +1115,40 @@ int main(int argc, char **argv) {
     keyl("BACK"); expect("BACK from the pad: the chart, unchanged", L.view == LV_FILTER && frequency0 == 890000000 && frequency1 == 940000000);
     push(); expect("jog push opens the number pad too", L.view == LV_KEYPAD && L.kp_target == 2);
     keyl("BACK"); keyl("MENU"); expect("MENU: back to the menu on Filter Chart", L.view == LV_MENU && L.sel == LM_FILTER);
+    printf("Duplexer test: LOW and HIGH, then each side\n");
+    TOMENU(); L.sel = LM_FILTER; push();
+    expect("Filter Chart offers the duplexer test and the free chart", L.view == LV_FLT_PICK && l_list_len() == 2);
+    screen("filter_pick");
+    push(); expect("Duplexer test asks for LOW first", L.view == LV_KEYPAD && L.kp_target == 3);
+    keyl("BACK"); expect("BACK with nothing yet: the choice again", L.view == LV_FLT_PICK);
+    push(); TYPE("902", "MHz"); expect("then HIGH", L.view == LV_KEYPAD && L.kp_target == 4 && L.dup_lo == 902000000);
+    TYPE("900", "MHz"); expect("HIGH under LOW is refused", L.view == LV_KEYPAD && L.kp_err && !L.dup_hi);
+    l_kp_press('<'); l_kp_press('<'); l_kp_press('<'); TYPE("927", "MHz");
+    expect("LOW SIDE: at least 1 MHz under LOW and over HIGH", L.view == LV_DUP && !L.dup_side && frequency0 <= 901000000 && frequency1 >= 928000000 && frequency1 - frequency0 < 30000000);
+    { int on_lo = 0, on_hi = 0; for (int i = 0; i < sweep_points; i++) { on_lo |= getFrequency(i) == 902000000; on_hi |= labs((long)getFrequency(i) - 927000000L) < 200; }
+      expect("LOW and HIGH each fall on a sweep point", on_lo && on_hi); }
+    expect("calibrated with a THRU", L.flt_cal == 0);
+    attached = PART_DUPLEX; dup_notch = 927e6; loop_once(); screen("dup_low_side");
+    expect("LOW SIDE: PASS at 902 about 1.2 dB", l_s21_at(902000000) > -1.5f && l_s21_at(902000000) < -1.0f);
+    expect("LOW SIDE: REJECT at 927 at the floor", l_s21_at(927000000) < -55.0f);
+    live_check("duplexer, low side");
+    { freq_t f0 = frequency0; keyl("NEXT"); expect("NEXT: HIGH SIDE, the same sweep", L.view == LV_DUP && L.dup_side == 1 && frequency0 == f0); }
+    dup_notch = 902e6; loop_once(); screen("dup_high_side");
+    expect("HIGH SIDE: PASS at 927 about 1.2 dB", l_s21_at(927000000) > -1.5f && l_s21_at(927000000) < -1.0f);
+    expect("HIGH SIDE: REJECT at 902 at the floor", l_s21_at(902000000) < -55.0f);
+    live_check("duplexer, high side");
+    push(); expect("jog push: back to LOW SIDE", L.dup_side == 0);
+    { freq_t f1 = frequency1; keyl("FREQ"); keyl("MHz"); keyl("MHz");
+      expect("FREQ, nothing typed: the same two frequencies", L.view == LV_DUP && L.dup_lo == 902000000 && L.dup_hi == 927000000 && frequency1 == f1); }
+    keyl("FREQ"); TYPE("910", "MHz"); keyl("BACK");
+    expect("a new LOW, then BACK at HIGH: the chart follows LOW", L.view == LV_DUP && L.dup_lo == 910000000 && frequency0 <= 909000000 && frequency0 > 908000000);
+    keyl("FREQ"); TYPE("146.34", "MHz"); TYPE("146.94", "MHz");
+    { int on_lo = 0, on_hi = 0; for (int i = 0; i < sweep_points; i++) { on_lo |= getFrequency(i) == 146340000; on_hi |= labs((long)getFrequency(i) - 146940000L) < 200; }
+      expect("a 2 m duplexer, 600 kHz apart: both on sweep points, 1 MHz either side", on_lo && on_hi && frequency0 <= 145340000 && frequency1 >= 147940000); }
+    keyl("FREQ"); TYPE("1200", "MHz"); TYPE("1250", "MHz");
+    expect("outside every calibration: said so", L.view == LV_DUP && L.flt_cal == 1);
+    loop_once(); screen("dup_no_cal");
+    keyl("MENU"); expect("MENU: the main menu, on Filter Chart", L.view == LV_MENU && L.sel == LM_FILTER);
     attached = PART_ANTENNA;
 #undef TOMENU
 #undef TYPE
