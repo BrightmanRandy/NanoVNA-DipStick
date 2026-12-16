@@ -50,8 +50,12 @@ void lcd_set_flip(bool flip);
 #else
 #define DT_KP_IS_TARGET (U.kp_target)
 #endif
-// The THRU step, the optional fourth calibration step: only in builds that measure PORT 2
+// The THRU step, the optional fourth calibration step: only in builds that measure PORT 2.
+// DT_CAL_HAS_THRU: does a calibration's status include a THRU (a host can say how it marks one)
 #ifdef DT_HAS_S21
+#ifndef DT_CAL_HAS_THRU
+#define DT_CAL_HAS_THRU(st) (((st) & CALSTAT_ET) != 0)   // NanoVNA-D: the THRU becomes the ET term
+#endif
 #define DT_IS_THRU (U.cal_step == 3)
 #else
 #define DT_IS_THRU 0
@@ -722,7 +726,7 @@ static void dt_build_model(void) {
     } else M.cal_bands = "-";
     M.key_wide_last = 1;
 #ifdef DT_HAS_S21
-    M.cal_thru = (cal_status & CALSTAT_ET) != 0;
+    M.cal_thru = DT_CAL_HAS_THRU(cal_status);
     if (U.cal_save_bad) dt_set_keys("MENU", "REDO", "ANTENNA CHECK", NULL);   // no THRU on a calibration flash did not keep
     else dt_set_keys("MENU", "REDO", "THRU", "ANTENNA CHECK");   // THRU: optional PORT 2 step (filters, duplexers)
 #else
@@ -1921,9 +1925,6 @@ static void dt_tune_leave(void) {
 //------------------------------------------------------------------------------
 // Filter Chart and duplexer test: S21 in dB through what joins PORT 1 to PORT 2
 //------------------------------------------------------------------------------
-#ifndef DT_CAL_HAS_THRU
-#define DT_CAL_HAS_THRU(st) (((st) & CALSTAT_ET) != 0)   // NanoVNA-D: the THRU becomes the ET term
-#endif
 static const freq_t dt_s21_spans[] = {500000, 1000000, 2000000, 5000000, 10000000, 20000000, 50000000, 100000000, 200000000};
 #define DT_S21_SPANS ((int)(sizeof dt_s21_spans / sizeof dt_s21_spans[0]))
 #define DT_S21_SPAN0 6                     // 50 MHz
