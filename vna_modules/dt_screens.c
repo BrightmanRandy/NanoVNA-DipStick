@@ -53,6 +53,9 @@ char *dt_fmt_uint(char *p, uint32_t v) {
 
 char *dt_fmt_fixed(char *p, float v, int decimals) {
   if (v < 0) { *p++ = '-'; v = -v; }
+  // Cap the size: an infinite or huge value (R and X near an open) would make the cast below
+  // undefined and the text longer than the buffers it goes into. Nothing shown needs more.
+  if (!(v < 99999.0f)) v = 99999.0f;               // (99999.99 would round up to 100000 in float)
   uint32_t scale = 1;
   for (int i = 0; i < decimals; i++) scale *= 10;
   uint32_t n = (uint32_t)(v * scale + 0.5f);
@@ -368,7 +371,7 @@ static int graph_y(float swr) {
 }
 
 static void build_check(const dt_model_t *m) {
-  char b1[24], b2[24];
+  char b1[32], b2[32];
   // Hero row: big SWR
   int y = DT_STATUS_H, h = 100;
   highlight(y, h, T->accent);
@@ -419,9 +422,10 @@ static void build_check(const dt_model_t *m) {
   } else strcpy(b1, "none");
   row(y, rh, "2:1 WIDTH", ok ? dt_strdup(b1) : "-", T->text); y += rh;
   if (ok && m->band_hi > m->band_lo) {
-    char *p = dt_fmt_fixed(b1, m->swr_edge_lo, 2);
+    // "HI" from 10:1 up, as on the SWR rows: an open or shorted port gives a huge or infinite SWR
+    char *p = m->swr_edge_lo < 9.995f ? dt_fmt_fixed(b1, m->swr_edge_lo, 2) : cat(b1, "HI");
     p = cat(p, "  " MDOT "  ");
-    dt_fmt_fixed(p, m->swr_edge_hi, 2);
+    if (m->swr_edge_hi < 9.995f) dt_fmt_fixed(p, m->swr_edge_hi, 2); else cat(p, "HI");
     row(y, rh, "BAND EDGES", dt_strdup(b1), T->text);
   } else row(y, rh, "BAND EDGES", "-", T->text);
   y += rh;
@@ -616,9 +620,9 @@ static void port_arrow(void) {
 }
 #define DT_PORT1_HINT "Screw the OPEN onto PORT 1. Finger-tight is enough."
 #endif
-#if defined(DT_V2)
-static void port_thru(void) {}                     // the V2 family measures PORT 1 only: no THRU step
-#elif defined(DT_HOST_PORT_ARROW)
+#if !defined(DT_HAS_S21)
+static void port_thru(void) {}                     // no THRU step in this build (DT_HAS_S21 adds it)
+#elif defined(DT_HOST_PORT_ARROW) || defined(DT_FV2)
 static void port_thru(void) {
   dt_text(DT_W / 2, 26, &dt_font_big, T->accent_text, DT_CENTER, "PORT 1 " NDASH " PORT 2");
   dt_text(DT_W / 2, 54, &dt_font_small, T->muted, DT_CENTER, "one cable from port to port");
@@ -637,7 +641,7 @@ static void port_arrow(void) {
   dt_text(61, 20, &dt_font_small, T->muted, DT_CENTER, "PORT 2");
   dt_text(61, 34, &dt_font_small, T->muted, DT_CENTER, "not used");
 }
-#ifndef DT_V2
+#ifdef DT_HAS_S21
 static void port_thru(void) {
   // THRU step: one cable from PORT 2 (top left) to PORT 1 (top right), both connectors lit
   dt_rect(53, 0, 16, 9, T->accent);  dt_rect(57, 9, 8, 5, T->accent);    // PORT 2
@@ -662,7 +666,7 @@ static void cal_header(const dt_model_t *m, int y, const char *right) {
 
 static void build_cal_step(const dt_model_t *m) {
   char b[80], step[16];   // longest line: "Step 2 needs the SHORT. Check the part on PORT 1 and measure again." (68 with the NUL)
-#ifdef DT_V2
+#ifndef DT_HAS_S21
   const bool thru = false;                       // PORT 1 only: the THRU text is left out of these builds
 #else
   bool thru = m->cal_step == 3;                  // the optional fourth step, after the calibration is saved
@@ -714,14 +718,20 @@ static void build_cal_step(const dt_model_t *m) {
     dt_rect(35, y + 31, 2, 2, T->bg);
     const char *msg = NULL;
     int warn = m->cal_warn;
-    if (warn == 5) {
+#ifdef DT_HAS_S21
+    if (warn == 6) {
       dt_text(60, y + 12, &dt_font_big, T->warn, DT_LEFT, "No signal on PORT 2");
       msg = "Check that the cable joins PORT 1 and PORT 2, then measure again.";
-    } else if (warn == 4) {
+    } else
+#endif
+    if (warn == 4) {
       bool alike = m->cal_step == 2;                 // found at the LOAD step: which of the two was wrong is not known
       dt_text(60, y + 12, &dt_font_big, T->warn, DT_LEFT, alike ? "OPEN and LOAD match" : "OPEN read like a LOAD");
       msg = alike ? "One of them was the wrong part. Put the OPEN on PORT 1 and press REDO OPEN."
                   : "Put the OPEN back on PORT 1 and press REDO OPEN.";
+    } else if (warn == 5) {                          // the OPEN and SHORT steps measured the same part
+      dt_text(60, y + 12, &dt_font_big, T->warn, DT_LEFT, "OPEN and SHORT match");
+      msg = "One of them was the wrong part. Put the OPEN on PORT 1 and press REDO OPEN.";   // two lines: three ran over the frame
     } else {
       p = cat(b, "That reads like ");
       p = cat(p, warn == 1 ? "an OPEN" : warn == 2 ? "a SHORT" : "a LOAD");
@@ -759,7 +769,11 @@ static void build_cal_done(const dt_model_t *m) {
   dt_frame(18, 40, 48, 48, 3, T->good);
   check_mark(28, 52, 28, 5, T->good);
   dt_text(80, 40, &dt_font_title, T->strong, DT_LEFT, "Calibrated");
+#ifdef DT_HAS_S21
   dt_text(80, 76, &dt_font_small, T->muted, DT_LEFT, m->cal_thru ? "Open, short, load " MDOT " THRU to PORT 2" : "PORT 1 " MDOT " open, short, load");
+#else
+  dt_text(80, 76, &dt_font_small, T->muted, DT_LEFT, "PORT 1 " MDOT " open, short, load");
+#endif
   int y = 112, rh = 32;
   dt_hline(0, y - 1, DT_W, 1, T->border);
   p = dt_fmt_freq(b, m->cal_lo); p = cat(p, " " NDASH " "); dt_fmt_freq(p, m->cal_hi);
@@ -1011,7 +1025,7 @@ int dt_chart_hit(const dt_model_t *m, int x, int y) {
 }
 
 static void build_chart(const dt_model_t *m) {
-  char b1[24], b2[24];
+  char b1[32], b2[32];
   // Marker readout
   int y = DT_STATUS_H, h = 90;
   highlight(y, h, T->accent);

@@ -132,12 +132,12 @@ typedef struct {
   const char *owner;           // main menu: call sign line above the keys, or NULL (not on the H4: its RAM is nearly full)
 #endif
   // calibration
-  uint8_t cal_step;            // 0 open, 1 short, 2 load, 3 thru (optional, H4 only: PORT 1 to PORT 2)
+  uint8_t cal_step;            // 0 open, 1 short, 2 load, 3 thru (optional, DT_HAS_S21 builds: PORT 1 to PORT 2)
   uint8_t cal_thru;            // the calibration includes a THRU (PORT 2 is calibrated too)
   uint8_t cal_done_mask;       // bit per finished step
   uint8_t cal_save_bad;        // the calibration did not read back from flash
   uint8_t cal_warn;            // 0 none, else what the part reads like: 1 open, 2 short, 3 load; 4 the OPEN step was a load;
-                               // 5 the THRU step found no signal on PORT 2
+                               // 5 OPEN and SHORT read alike (REDO OPEN only); 6 the THRU step found no signal on PORT 2
   uint8_t cal_busy;            // measuring now
   const char *cal_name;        // e.g. "HF ALL"
   uint32_t cal_lo, cal_hi;
