@@ -28,6 +28,7 @@ enum {
   DT_SCR_CABLE,        // cable length, loss and far end
   DT_SCR_HELP,         // help text for a screen (note), paragraphs split by '\n'
   DT_SCR_COAXT,        // Coax Test: length, open, short, Z0 and VF
+  DT_SCR_S21,          // Filter Chart / duplexer test: S21 in dB (DT_HAS_S21 builds)
 };
 
 enum { DT_CHART_SWR = 0, DT_CHART_SMITH, DT_CHART_RX, DT_CHART_COUNT };
@@ -147,6 +148,14 @@ typedef struct {
   uint8_t cal_band_n;
   // about
   const char *version;
+  // S21 chart (DT_HAS_S21): the trace is ca[] in dB (each drawn point the lowest of the sweep points it
+  // stands for, so a notch narrower than a drawn point still shows), mk the white marker, mk2 a second one
+  const char *s21_head, *s21_head_r;   // small line at the top: what is joined, the sweep speed
+  const char *s21_big_l, *s21_big_r;   // the main reading: its label (or frequency) and its value
+  const char *s21_l[2], *s21_r[2];     // two rows under it
+  const char *s21_warn;                // nothing honest to draw (no calibration, no THRU): why, instead of a trace
+  uint8_t s21_big_warn, s21_r0_good;   // colours: the main reading is a REJECT (orange); row 0 is good (green)
+  int16_t mk2;                         // second marker (REJECT) sample, -1 none; mk 0xFF: no white marker
 } dt_model_t;
 
 // Build the display list for the model's screen (call dt_gfx_render after)

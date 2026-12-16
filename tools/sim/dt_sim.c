@@ -109,7 +109,9 @@ static struct { uint8_t _reserved; float _cal_data[5][SWEEP_POINTS_MAX][2]; } cu
 static int import_calls;
 static int dt_import_old_cal(void) { import_calls++; return 0; }
 
-static struct { uint8_t _reserved[4]; uint8_t _brightness; uint8_t _band_mode; } config = {{0}, 70, 0};
+#define BANDWIDTH_1000 (4 - 1)
+#define BANDWIDTH_100  (40 - 1)
+static struct { uint8_t _reserved[4]; uint8_t _brightness; uint8_t _band_mode; uint16_t _bandwidth; } config = {{0}, 70, 0, BANDWIDTH_1000};
 static int band_mode_set = -1;
 static void si5351_set_band_mode(uint16_t t) { band_mode_set = t; }
 static properties_t slots[SAVEAREA_MAX]; static bool slot_used[SAVEAREA_MAX];
@@ -216,7 +218,10 @@ static void lcd_bulk(int x, int y, int w, int h) {
 //------------------------------------------------------------------------------
 // Simulated world: an antenna (sum of series-RLC resonances) and the cal parts
 //------------------------------------------------------------------------------
-enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE, PART_THRU };   // PART_THRU: a cable from PORT 1 to PORT 2
+enum { PART_ANTENNA, PART_OPEN, PART_SHORT, PART_LOAD, PART_NOTHING, PART_CABLE, PART_THRU, PART_DUPLEX };
+// PART_THRU: a cable from PORT 1 to PORT 2. PART_DUPLEX: one side of a duplexer between the ports,
+// about 1.2 dB loss away from dup_notch, and a notch there down to the unit's floor (dup_floor)
+static double dup_notch = 903e6, dup_floor = 1e-3;
 // Cable on PORT 1: length, velocity factor, far end (+1 open, -1 short, 0.1 an antenna), loss k*sqrt(MHz) dB per 10 m
 static double cab_len = 10, cab_vf = 0.78, cab_end = 1, cab_k = 0.05, cab_z0 = 50; static int cab_disp;
 static int attached = PART_ANTENNA;
@@ -288,12 +293,22 @@ static double complex raw_reading(int part, double f) {
 }
 
 static int glitch;
+// Calibrated S21 of what joins the ports
+static double complex part_s21(double f) {
+  if (attached == PART_THRU) return 1;
+  if (attached != PART_DUPLEX) return 3e-5;
+  double d = (f - dup_notch) / 1e6;
+  return 0.87 * d / (d - I * 0.3) + dup_floor;
+}
+static double complex raw_port2(double f);
 static void sim_sweep(void) {
   for (int i = 0; i < sweep_points; i++) {
     double f = getFrequency(i);
     double complex g = (cal_status & CALSTAT_APPLY) ? part_gamma(attached, f) : raw_reading(attached, f);
     if (glitch && sweep_points > 50 && (i == 23 || i == 117)) g = -g;   // one-point spikes, as at a generator mode change
     measured[0][i][0] = creal(g); measured[0][i][1] = cimag(g);
+    double complex t = (cal_status & CALSTAT_APPLY) ? part_s21(f) : raw_port2(f);
+    measured[1][i][0] = creal(t); measured[1][i][1] = cimag(t);
   }
 }
 // PORT 2 raw: through a cable about half as strong as PORT 1's tracking, delayed; otherwise leakage 70 dB down
@@ -359,7 +374,7 @@ static void sim_flash_write(const void *buf) { memcpy(fake_flash, buf, DT_RESULT
 // Test driver
 //------------------------------------------------------------------------------
 static int fails, shot_n;
-static const char *view_name[] = {"MENU", "CHECK", "MULTI", "GROUPS", "BANDS", "CAL_SETUP", "CAL_STEP", "CAL_DONE", "SETTINGS", "ABOUT", "SAVED", "TUNE", "KEYPAD", "CHART", "CABLE", "HELP", "CABLE_TBL", "COAXT", "ADV"};
+static const char *view_name[] = {"MENU", "CHECK", "MULTI", "GROUPS", "BANDS", "CAL_SETUP", "CAL_STEP", "CAL_DONE", "SETTINGS", "ABOUT", "SAVED", "TUNE", "KEYPAD", "CHART", "CABLE", "HELP", "CABLE_TBL", "COAXT", "ADV", "FLT_PICK", "S21"};
 
 // Every soft-key label must be drawable in the key font (dt_screens.c soft_keys: dt_font_bodyb).
 // The fonts are subsets (tools/dtfont.py), and a character outside the subset has an empty glyph,
@@ -1249,7 +1264,12 @@ int main(int argc, char **argv) {
   keyl("MENU"); expect("MENU from a chart opened on the main menu goes back there, even after CHART moved to R + jX", U.view == V_MENU && U.sel == M_SWR);
   push(); long_push(); expect_view(V_MENU, M_SWR);
   { int b = dt_band; dt_band = -1; dt_go(V_MENU, M_SWR); push(); expect_view(V_GROUPS, 0); dt_band = b; }
-  expect("no Classic Mode in the menu", M_COUNT == 9 && A_COUNT == 3 && S_COUNT == 12);
+#ifdef DT_HAS_S21
+#define SIM_ADV 4                                     // Smith, R + jX, Coax Test, Filter Chart
+#else
+#define SIM_ADV 3
+#endif
+  expect("no Classic Mode in the menu", M_COUNT == 9 && A_COUNT == SIM_ADV && S_COUNT == 12);
 
   printf("11a. Advanced: the Smith and R + jX charts and Coax Test, one level down\n");
   dt_go(V_MENU, M_ADV); dt_build_model();
@@ -1258,12 +1278,12 @@ int main(int argc, char **argv) {
   expect("...and no other chart, and no Coax Test", ({ int bad = 0; for (int i = 0; i < M.n_items; i++) if (i != M_SWR && (strstr(M.items[i].label, "Chart") || strstr(M.items[i].label, "Coax"))) bad = 1; !bad; }));
   dt_render(); expect("menu with Advanced fits its display list", !dt_gfx_overflow()); shot("menu_advanced_row");
   push(); expect_view(V_ADV, 0); dt_build_model();
-  expect("Advanced: titled, 3 entries in order", !strcmp(M.title, "ADVANCED") && M.n_items == 3 &&
+  expect("Advanced: titled, its entries in order", !strcmp(M.title, "ADVANCED") && M.n_items == SIM_ADV &&
          !strcmp(M.items[A_SMITH].label, "Smith Chart") && !strcmp(M.items[A_RX].label, "R + jX Chart") && !strcmp(M.items[A_COAXT].label, "Coax Test"));
   expect("...charts show the band in use", M.items[A_SMITH].value && !strcmp(M.items[A_SMITH].value, dt_bands[dt_band].name));
   expect("...keys: MENU, UP, DOWN, OPEN", !strcmp(M.keys[0], "MENU") && !strcmp(M.keys[1], "UP") && !strcmp(M.keys[2], "DOWN") && !strcmp(M.keys[3], "OPEN"));
   dt_render(); expect("Advanced fits its display list", !dt_gfx_overflow()); shot("advanced");
-  keyl("UP"); expect("UP wraps to Coax Test", U.sel == A_COAXT); keyl("DOWN"); expect("DOWN wraps to Smith Chart", U.sel == A_SMITH);
+  keyl("UP"); expect("UP wraps to the last entry", U.sel == A_COUNT - 1); keyl("DOWN"); expect("DOWN wraps to Smith Chart", U.sel == A_SMITH);
   jog(1); expect("jog moves down the list", U.sel == A_RX);
   push(); expect("push opens that chart", U.view == V_CHART && U.chart == DT_CHART_RX);
   long_push(); expect_view(V_ADV, A_RX);
@@ -1720,6 +1740,83 @@ int main(int argc, char **argv) {
     expect("not saved: no THRU key, ANTENNA CHECK still the main action", M.cal_save_bad && !strcmp(M.keys[2], "ANTENNA CHECK") && !M.keys[3]);
     sim_flash_bad = 0;
     attached = PART_ANTENNA; dt_go(V_MENU, 0); loop_once();
+  }
+  printf("Filter Chart and duplexer test on the shared screens (Advanced)\n");
+  {
+#define TYPE(str, unit) do { for (const char *c_ = (str); *c_; c_++) dt_kp_press(*c_); keyl(unit); } while (0)
+    dt_band = -1;
+    dt_go(V_CAL_SETUP, 2); dt_select();             // LoRa/33cm, with a THRU
+    attached = PART_OPEN; push(); attached = PART_SHORT; push(); attached = PART_LOAD; push();
+    keyl("THRU"); attached = PART_THRU; keyl("MEASURE");
+    expect("LoRa/33cm calibrated with a THRU", U.view == V_CAL_DONE && (slots[2]._cal_status & CALSTAT_ET));
+    dt_go(V_ADV, 0); dt_build_model();
+    expect("Advanced lists Filter Chart", M.n_items == A_COUNT && !strcmp(M.items[A_FILTER].label, "Filter Chart"));
+    dt_go(V_ADV, A_FILTER); dt_select(); expect_view(V_FLT_PICK, 0);
+    dt_render(); shot("s21_pick"); expect("the choice fits", !dt_gfx_overflow());
+    push(); expect("Duplexer test asks for LOW", U.view == V_KEYPAD && U.kp_target == 3);
+    dt_build_model(); expect("titled ENTER LOW", !strcmp(M.title, "ENTER LOW"));
+    keyl("BACK"); expect_view(V_FLT_PICK, -1);
+    push(); TYPE("902", "MHz"); expect("then HIGH", U.view == V_KEYPAD && U.kp_target == 4 && U.dup_lo == 902000000);
+    TYPE("900", "MHz"); expect("HIGH under LOW is refused", U.view == V_KEYPAD && U.kp_err);
+    U.kp[0] = 0; TYPE("927", "MHz");
+    expect("LOW SIDE, at least 1 MHz either side", U.view == V_S21 && U.s21_dup && !U.dup_side && frequency0 <= 901000000 && frequency1 >= 928000000 && frequency1 - frequency0 < 30000000);
+    { int on_lo = 0, on_hi = 0; for (int i = 0; i < sweep_points; i++) { on_lo |= getFrequency(i) == 902000000; on_hi |= labs((long)getFrequency(i) - 927000000L) < 200; }
+      expect("LOW and HIGH each on a sweep point", on_lo && on_hi); }
+    expect("calibrated with a THRU", U.s21_cal == 0);
+    attached = PART_DUPLEX; dup_notch = 927e6; loop_once(); dt_build_model();
+    expect("PASS at 902 about 1.2 dB", dt_s21_db(dt_s21_index(902000000)) > -1.5f && dt_s21_db(dt_s21_index(902000000)) < -1.0f);
+    expect("REJECT at 927 at the floor", dt_s21_db(dt_s21_index(927000000)) < -55.0f);
+    { float mn = 0; for (int i = 0; i < M.chart_n; i++) if (M.ca[i] < mn) mn = M.ca[i];
+      expect("201 points drawn as 101: the notch still shows", M.chart_n == DT_CHART_MAX && mn < -55.0f); }
+    expect("both markers on the chart", M.mk != 0xFF && M.mk2 >= 0 && M.s21_big_r && M.s21_r[0]);
+    dt_render(); shot("s21_dup_low"); expect("LOW SIDE fits", !dt_gfx_overflow());
+    keyl("NEXT"); dup_notch = 902e6; loop_once();
+    expect("NEXT: HIGH SIDE, PASS 927 about 1.2 dB, REJECT 902 at the floor", U.dup_side == 1
+           && dt_s21_db(dt_s21_index(927000000)) > -1.5f && dt_s21_db(dt_s21_index(902000000)) < -55.0f);
+    dt_render(); shot("s21_dup_high");
+    push(); expect("jog push: back to LOW SIDE", U.dup_side == 0);
+    dup_notch = 927.07e6; loop_once();               // halfway between two wide points (135.9 kHz apart), on a zoom point
+    { int lo = 0; for (int i = 1; i < sweep_points; i++) if (dt_s21_db(i) < dt_s21_db(lo)) lo = i;
+      float wide = dt_s21_db(lo);
+      keyl("ZOOM");
+      expect("ZOOM: 926 to 928 MHz around REJECT, 927 on the middle point", U.dup_zoom == 1 && frequency0 == 926000000 && frequency1 == 928000000 && getFrequency(100) == 927000000);
+      loop_once(); dt_build_model();
+      lo = 0; for (int i = 1; i < sweep_points; i++) if (dt_s21_db(i) < dt_s21_db(lo)) lo = i;
+      expect("a notch between two wide points is found zoomed in", wide > -30.0f && dt_s21_db(lo) < -55.0f && getFrequency(lo) == 927070000);
+      expect("zoomed on REJECT: it is the main reading, PASS off the chart", M.mk == 0xFF && M.mk2 >= 0 && !strncmp(M.s21_big_l, "REJECT", 6)
+             && M.s21_big_warn && !strcmp(M.s21_r[0], "off chart"));
+      dt_render(); shot("s21_dup_zoom"); expect("zoom fits", !dt_gfx_overflow());
+      expect("the key now says PASS", !strcmp(M.keys[2], "PASS"));
+      keyl("PASS"); expect("PASS: around 902, same side", U.dup_zoom == 2 && U.dup_side == 0 && frequency0 == 901000000 && frequency1 == 903000000);
+      keyl("WIDE"); expect("WIDE again", !U.dup_zoom && frequency1 - frequency0 > 25000000); }
+    { uint16_t bw0 = config._bandwidth;
+      jog(1); expect("the jog: SLOW, DEEP at 100 Hz", U.s21_deep && config._bandwidth == BANDWIDTH_100);
+      dt_build_model(); expect("the note says so", strstr(M.note, "SLOW, DEEP") == M.note);
+      jog(-1); expect("...and back to FAST", !U.s21_deep && config._bandwidth == bw0);
+      jog_hold(1, 2000); expect("holding the jog: one change", U.s21_deep);
+      keyl("BACK"); expect("BACK: the choice again, DEEP put back", U.view == V_FLT_PICK && !U.s21_deep && config._bandwidth == bw0); }
+    push(); keyl("MHz"); keyl("MHz");
+    expect("FREQ, nothing typed: the same two frequencies", U.view == V_S21 && U.dup_lo == 902000000 && U.dup_hi == 927000000);
+    keyl("FREQ"); TYPE("1200", "MHz"); TYPE("1250", "MHz");
+    expect("outside every calibration: said so", U.view == V_S21 && U.s21_cal == 1);
+    dt_build_model(); expect("...instead of a trace", M.s21_warn && !M.chart_n);
+    dt_render(); shot("s21_no_cal"); expect("the warning fits", !dt_gfx_overflow());
+    keyl("BACK"); U.sel = 1; dt_select();
+    expect("Free chart", U.view == V_S21 && !U.s21_dup);
+    keyl("CENTER"); expect("CENTER opens the keypad", U.view == V_KEYPAD && U.kp_target == 2);
+    TYPE("915", "MHz"); expect("915 MHz, 50 MHz wide", U.view == V_S21 && frequency0 == 890000000 && frequency1 == 940000000 && !U.s21_cal);
+    dup_notch = 903e6; loop_once(); dt_build_model();
+    expect("marker, least loss and deepest", M.s21_big_l && M.s21_big_r && M.s21_r[0] && M.s21_r[1] && strstr(M.s21_r[1], "903.0"));
+    dt_render(); shot("s21_free"); expect("the free chart fits", !dt_gfx_overflow());
+    { int m0 = U.mk; jog(1); expect("the jog moves the marker", U.mk == m0 + 1); }
+    keyl("NARROW"); expect("NARROW: 20 MHz", frequency1 - frequency0 == 20000000);
+    for (int k = 0; k < 10; k++) keyl("NARROW");
+    expect("narrowest 0.5 MHz", frequency1 - frequency0 == 500000);
+    for (int k = 0; k < 12; k++) keyl("WIDER");
+    expect("widest 200 MHz", frequency1 - frequency0 == 200000000 && U.s21_cal == 1);
+    keyl("BACK"); keyl("BACK"); expect_view(V_ADV, A_FILTER);
+    attached = PART_ANTENNA; dt_go(V_MENU, 0); loop_once();
+#undef TYPE
   }
 #endif // DT_HAS_S21
 

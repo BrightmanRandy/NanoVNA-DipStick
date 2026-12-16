@@ -1062,6 +1062,47 @@ static void build_chart(const dt_model_t *m) {
 }
 
 
+#ifdef DT_HAS_S21
+//------------------------------------------------------------------------------
+// Filter Chart / duplexer test: S21 in dB, 0 at the top to -60
+//------------------------------------------------------------------------------
+static int s21_chart_y(float v) {
+  if (!(v < 0)) v = 0;                                // also catches NaN
+  if (v < -60) v = -60;
+  return DT_CHART_PY + (int)(-v * (DT_CHART_PH - 1) / 60);
+}
+static void build_s21(const dt_model_t *m) {
+  int y = DT_STATUS_H, h = 90;
+  highlight(y, h, T->accent);
+  if (m->s21_head) dt_text(18, y + 6, &dt_font_small, T->accent_text, DT_LEFT, m->s21_head);
+  if (m->s21_head_r) dt_text(DT_W - 14, y + 6, &dt_font_small, T->muted, DT_RIGHT, m->s21_head_r);
+  if (m->s21_big_l) dt_text(18, y + 28, &dt_font_bodyb, T->text, DT_LEFT, m->s21_big_l);
+  if (m->s21_big_r) dt_text(DT_W - 14, y + 22, &dt_font_title, m->s21_big_warn ? T->warn : T->good, DT_RIGHT, m->s21_big_r);
+  for (int k = 0; k < 2; k++) {
+    if (m->s21_l[k]) dt_text(18, y + 56 + 16 * k, &dt_font_small, T->muted, DT_LEFT, m->s21_l[k]);
+    if (m->s21_r[k]) dt_text(DT_W - 14, y + 56 + 16 * k, &dt_font_small, k ? T->text : m->s21_r0_good ? T->good : T->warn, DT_RIGHT, m->s21_r[k]);
+  }
+  chart_frame(m);
+  for (int g = 0; g <= 60; g += 20) {
+    int gy = s21_chart_y((float)-g);
+    if (g && g < 60) dt_hline(DT_CHART_PX, gy, DT_CHART_PW, 1, T->rule);
+    char b[6], *p = b;
+    if (g) p = cat(p, MINUS);
+    dt_fmt_uint(p, (uint32_t)g);
+    dt_text(DT_CHART_PX + 4, g ? gy - 15 : gy + 3, &dt_font_small, T->muted, DT_LEFT, dt_strdup(b));
+  }
+  if (m->s21_warn) wrap(DT_CHART_PX + 40, DT_CHART_PY + 40, DT_CHART_PW - 56, &dt_font_body, T->warn, m->s21_warn, 18);
+  else if (m->chart_n >= 2) {
+    for (int i = 0; i < m->chart_n; i++) { dt_pts[2 * i] = chart_x(m, i); dt_pts[2 * i + 1] = s21_chart_y(m->ca[i]); }
+    dt_polyline(dt_pts, m->chart_n, 2, T->trace_color);
+    if (m->mk2 >= 0) dt_vline(chart_x(m, m->mk2), DT_CHART_PY, DT_CHART_PH, 1, T->warn);
+    if (m->mk != 0xFF) chart_marker(m);                // 0xFF: off a zoomed chart
+  }
+  if (m->note) dt_text(DT_W / 2, DT_KEYS_Y - 16, &dt_font_small, T->muted, DT_CENTER, m->note);
+  soft_keys(m);
+}
+#endif
+
 //------------------------------------------------------------------------------
 // Cable Check
 //------------------------------------------------------------------------------
@@ -1378,5 +1419,8 @@ void dt_screen_build(const dt_model_t *m) {
     case DT_SCR_CABLE:    status_bar(m); build_cable(m); break;
     case DT_SCR_HELP:     status_bar(m); build_help(m); break;
     case DT_SCR_COAXT:    status_bar(m); build_coaxt(m); break;
+#ifdef DT_HAS_S21
+    case DT_SCR_S21:      status_bar(m); build_s21(m); break;
+#endif
   }
 }
