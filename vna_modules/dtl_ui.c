@@ -124,7 +124,9 @@ static struct {
   uint8_t flt_span, flt_cal;             // span index; 0 calibrated with a THRU, 1 no calibration, 2 no THRU
   // Duplexer test: the two frequencies, and which side is joined (0 LOW SIDE, 1 HIGH SIDE)
   freq_t dup_lo, dup_hi;
-  uint8_t dup_side, dup_zoom;            // dup_zoom: 1 MHz either side of the REJECT frequency only
+  uint8_t dup_side, dup_zoom;            // dup_zoom: 0 wide, 1 around REJECT, 2 around PASS (1 MHz either side)
+  uint8_t dup_deep;                      // SLOW / DEEP: measured at 100 Hz bandwidth, not the usual 1 kHz
+  uint16_t dup_bw;                       // the bandwidth to put back when DEEP ends
   const char *kp_err;
 } L;
 
@@ -459,12 +461,12 @@ static void l_flt_apply(void) {
 // Duplexer test: one sweep with at least 1 MHz under LOW and over HIGH, laid out so LOW and HIGH
 // each fall on a sweep point: a notch is narrower than the step, and a point beside it misses it.
 // k steps between LOW and HIGH (even, the most that leaves the 1 MHz), the rest shared either side.
-// ZOOM: 2 MHz around the REJECT frequency, 20 kHz a point on 101, the frequency on the middle one,
-// so a notch narrower than the wide view's step can't hide between points while it is tuned.
+// ZOOM: 2 MHz around the REJECT (then the PASS) frequency, 20 kHz a point on 101, the frequency on
+// the middle one, so a notch narrower than the wide view's step can't hide between points.
 static void l_dup_apply(void) {
   if (L.dup_zoom) {
-    freq_t fn = L.dup_side ? L.dup_lo : L.dup_hi;
-    l_flt_range(fn - 1000000, fn + 1000000);     // LOW and HIGH are 2 MHz or more (l_kp_enter)
+    freq_t fz = (L.dup_zoom == 1) == !L.dup_side ? L.dup_hi : L.dup_lo;
+    l_flt_range(fz - 1000000, fz + 1000000);     // LOW and HIGH are 2 MHz or more (l_kp_enter)
     return;
   }
   uint32_t d = L.dup_hi - L.dup_lo, steps = SWEEP_POINTS_MAX - 1;
@@ -473,6 +475,16 @@ static void l_dup_apply(void) {
   freq_t st = d / k, a = (steps - k) / 2 * st;
   freq_t lo = L.dup_lo > a + FREQUENCY_MIN ? L.dup_lo - a : FREQUENCY_MIN;
   l_flt_range(lo, lo + steps * st);
+}
+// SLOW / DEEP (the rocker either way, or a tap on its row): ten times the listening at each point, about 10 dB less noise under a notch, a sweep
+// about ten times slower. Set directly (not saved), and put back when it ends or the screen is left.
+static void l_dup_deep(bool on) {
+  if (on == L.dup_deep) return;
+  if (on) { L.dup_bw = config._bandwidth; if (config._bandwidth < BANDWIDTH_100) config._bandwidth = BANDWIDTH_100; }
+  else config._bandwidth = L.dup_bw;
+  L.dup_deep = on;
+  L.have = false;
+  L.dirty = true;
 }
 static void l_flt_open(void) {
   if (!L.flt_c) { L.flt_c = dt_band >= 0 ? dt_band_center(dt_band) : 146000000; L.flt_span = L_FLT_SPAN0; }
@@ -1078,7 +1090,7 @@ static void l_dup_screen(void) {
   bool hs = L.dup_side;
   freq_t fp = hs ? L.dup_hi : L.dup_lo, fn = hs ? L.dup_lo : L.dup_hi;
   l_title("DUPLEXER", hs ? "HIGH SIDE" : "LOW SIDE");
-  int gx = L_CHART_X, gy = 48, gw = L_CHART_W, gh = 172, n = sweep_points;
+  int gx = L_CHART_X, gy = 48, gw = L_CHART_W, gh = 166, n = sweep_points;
   int16_t grid[4]; pixel_t gcol[4];
   for (int k = 0; k < 4; k++) { grid[k] = gy + 1 + k * (gh - 3) / 3; gcol[k] = C_LINE; }
   if (!l_live) {
@@ -1086,7 +1098,10 @@ static void l_dup_screen(void) {
     l_text(8, L_BAR_H + 6, 0, 1, C_ACCENT, C_BG, hs ? "PORT 1: HIGH  PORT 2: ANT  LOAD: LOW" : "PORT 1: LOW  PORT 2: ANT  LOAD: HIGH");
     for (int k = 0; k < 4; k++) { plot_printf(b, sizeof b, "%d", -20 * k); l_text(gx - 2, grid[k] - 5, 2, 1, C_MUTED, C_BG, b); }
   }
-  l_keys("MENU", "FREQ", L.dup_zoom ? "WIDE" : "ZOOM", "NEXT");
+  static const char *const zoom_key[3] = {"ZOOM", "PASS", "WIDE"};   // what the key does next
+  l_keys("MENU", "FREQ", zoom_key[L.dup_zoom], "NEXT");
+  { int lw = l_text(8, gy + gh + 46, 0, 1, C_MUTED, C_BG, "SWEEP (JOG)");
+    l_textf(L_W - 8, gy + gh + 46, 2, 1, C_ACCENT, C_BG, L_W - 24 - lw, L.dup_deep ? "SLOW, DEEP" : "FAST"); }
   if (L.flt_cal) {
     if (!l_live) l_lines(gx + 4, gy + 22, 1, C_WARN, 14, L.flt_cal == 1 ? "No calibration covers this\nrange. Calibrate it first." :
                                                     "This calibration has no THRU.\nCalibrate, then press THRU.");
@@ -1098,11 +1113,12 @@ static void l_dup_screen(void) {
           gx + (int)((float)(fp - frequency0) / span * (gw - 2)), gx + (int)((float)(fn - frequency0) / span * (gw - 2)));
   int y = gy + gh + 6;
   plot_printf(lab, sizeof lab, "PASS %.3f", ARG_F((float)fp / 1e6f));
-  if (L.dup_zoom) strcpy(b, "WIDE to see");      // PASS is off a zoomed chart
+  if (L.dup_zoom == 1) strcpy(b, "off chart");   // a zoom shows one of the two
   else plot_printf(b, sizeof b, "%.1f dB", ARG_F(l_s21_at(fp)));
   l_row(y, lab, b, C_GOOD);
   plot_printf(lab, sizeof lab, "REJECT %.3f", ARG_F((float)fn / 1e6f));
-  plot_printf(b, sizeof b, "%.1f dB", ARG_F(l_s21_at(fn)));
+  if (L.dup_zoom == 2) strcpy(b, "off chart");
+  else plot_printf(b, sizeof b, "%.1f dB", ARG_F(l_s21_at(fn)));
   l_row(y + 14, lab, b, C_WARN);
   int lo = 0;
   float vlo = l_s21_db(0);
@@ -1519,7 +1535,7 @@ static void l_back(void) {
   switch (L.view) {
     case LV_TUNE: l_tune_leave(); l_go(LV_MENU, LM_TUNE); break;
     case LV_HF: if (dt_band >= 0) dt_select_band(dt_band); l_go(LV_MENU, LM_HF); break;
-    case LV_FILTER: case LV_DUP: if (dt_band >= 0) dt_select_band(dt_band); l_go(LV_MENU, LM_FILTER); break;
+    case LV_FILTER: case LV_DUP: l_dup_deep(false); if (dt_band >= 0) dt_select_band(dt_band); l_go(LV_MENU, LM_FILTER); break;
     case LV_FLT_PICK: l_go(LV_MENU, LM_FILTER); break;
     case LV_CAL_STEP:
       if (L.cal_step == 3) { l_go(LV_CAL_DONE, 0); break; }   // THRU skipped: the saved calibration stands
@@ -1629,6 +1645,7 @@ static void l_move(int dir) {
   if (n) { L.sel = (L.sel + n + dir) % n; L.dfu_armed = 0; L.dirty = true; return; }
   switch (L.view) {
     case LV_CHECK: l_band_step(dir); break;
+    case LV_DUP: l_dup_deep(!L.dup_deep); break;   // the rocker either way: FAST <-> SLOW, DEEP
     case LV_CHART: case LV_SMITH: case LV_HF: case LV_FILTER: L.marker += dir * (sweep_points > 60 ? 2 : 1); L.live = true; break;
     case LV_TUNE: {
       freq_t st = l_tune_steps[L.tune_step], f = L.tune_f;
@@ -1679,10 +1696,10 @@ static void l_key(int k) {
       if (k == 2) l_band_step(1);
       if (k == 3) { if (L.view == LV_CHECK && !l_cal_ok()) l_go(LV_CAL_SETUP, 0); else l_go(LV_BANDS, dt_band >= 0 ? dt_band : 0); }
       break;
-    case LV_DUP:                                    // MENU, FREQ, ZOOM / WIDE, NEXT
+    case LV_DUP:                                    // MENU, FREQ, ZOOM / PASS / WIDE, NEXT
       if (k == 0) l_back();
       if (k == 1) l_kp_open(3);
-      if (k == 2) { L.dup_zoom ^= 1; l_dup_apply(); }
+      if (k == 2) { L.dup_zoom = (uint8_t)((L.dup_zoom + 1) % 3); l_dup_apply(); }
       if (k == 3) l_select();
       break;
     case LV_FILTER:                                 // MENU, WIDER, NARROW, CENTER
@@ -1773,6 +1790,7 @@ static void l_touch(int x, int y) {
     L.cx_lstep = (L.cx_lstep + 1) % 3; L.live = true; return;
   }
   if (L.view == LV_FILTER && y >= 240 && y < 254) { l_kp_open(2); return; }   // tap CENTER: type it
+  if (L.view == LV_DUP && y >= 258 && y < 276) { l_dup_deep(!L.dup_deep); return; }   // tap SWEEP: SLOW / DEEP
   if ((L.view == LV_CHART || L.view == LV_FILTER || (L.view == LV_HF && L.hf_ok && y < 180)) && y > L_BAR_H) {   // HF: the chart, not the band table          // tap the chart: move the marker there
     if (x >= L_CHART_X && x < L_CHART_X + L_CHART_W) { L.marker = (x - L_CHART_X) * (sweep_points - 1) / (L_CHART_W - 1); L.live = true; }
   }
@@ -1784,7 +1802,7 @@ static void l_touch(int x, int y) {
 // Keep band and coax selection at one step per press.
 #define L_HOLD_DELAY MS2ST(400)
 static void l_jog_hold(int d) {
-  if (L.view == LV_CHECK || L.view == LV_CABLE) return;
+  if (L.view == LV_CHECK || L.view == LV_CABLE || L.view == LV_DUP) return;   // one step per press
   systime_t t0 = chVTGetSystemTimeX(), last = t0;
   int n = 0;
   if (L.dirty || L.live) l_render();

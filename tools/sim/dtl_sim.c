@@ -107,7 +107,9 @@ static struct { uint8_t _reserved; float _cal_data[5][SWEEP_POINTS_MAX][2]; } cu
 static int import_calls;
 static int dt_import_old_cal(void) { import_calls++; return 0; }
 
-static struct { uint8_t _reserved[4]; uint8_t _brightness; uint8_t _band_mode; } config = {{0}, 70, 0};
+#define BANDWIDTH_1000 (4 - 1)
+#define BANDWIDTH_100  (40 - 1)
+static struct { uint8_t _reserved[4]; uint8_t _brightness; uint8_t _band_mode; uint16_t _bandwidth; } config = {{0}, 70, 0, BANDWIDTH_1000};
 static int band_mode_set = -1;
 static void si5351_set_band_mode(uint16_t t) { band_mode_set = t; }
 static properties_t slots[SAVEAREA_MAX]; static bool slot_used[SAVEAREA_MAX];
@@ -1149,12 +1151,32 @@ int main(int argc, char **argv) {
       loop_once(); screen("dup_zoom");
       lo = 0; for (int i = 1; i < sweep_points; i++) if (l_s21_db(i) < l_s21_db(lo)) lo = i;
       expect("the off-frequency notch, missed between wide points, is found zoomed in", wide_deep > -30.0f && l_s21_db(lo) < -55.0f && getFrequency(lo) == 927140000);
-      expect("the key now says WIDE", sim_keys[2] && !strcmp(sim_keys[2], "WIDE"));
+      expect("the key now says PASS (the next zoom)", sim_keys[2] && !strcmp(sim_keys[2], "PASS"));
       live_check("duplexer zoom");
       dup_notch = 902e6; keyl("NEXT");
       expect("NEXT while zoomed: around the HIGH SIDE's REJECT, 902", L.dup_side == 1 && L.dup_zoom && frequency0 == 901000000 && frequency1 == 903000000);
-      keyl("NEXT"); keyl("WIDE");
+      keyl("NEXT"); dup_notch = 927.14e6; keyl("PASS");
+      expect("PASS: zoomed around LOW SIDE's PASS, 902, same side", L.dup_side == 0 && L.dup_zoom == 2 && frequency0 == 901000000 && frequency1 == 903000000 && getFrequency(50) == 902000000);
+      loop_once(); expect("the pass, zoomed: about 1.2 dB at 902", l_s21_at(902000000) > -1.5f && l_s21_at(902000000) < -1.0f);
+      screen("dup_zoom_pass");
+      expect("the key now says WIDE", sim_keys[2] && !strcmp(sim_keys[2], "WIDE"));
+      keyl("WIDE");
       expect("WIDE: the whole duplexer again", !L.dup_zoom && frequency0 == w0 && frequency1 == w1);
+      printf("Duplexer SLOW / DEEP\n");
+      uint16_t bw0 = config._bandwidth;
+      expect("FAST to start: the usual bandwidth", !L.dup_deep && bw0 == BANDWIDTH_1000);
+      tap(120, 266); expect("tap SWEEP: SLOW, DEEP at 100 Hz", L.dup_deep && config._bandwidth == BANDWIDTH_100);
+      loop_once(); screen("dup_deep");
+      keyl("ZOOM"); expect("DEEP stays on through ZOOM", L.dup_deep && L.dup_zoom == 1);
+      tap(120, 266); expect("tap again: FAST, the bandwidth put back", !L.dup_deep && config._bandwidth == bw0);
+      jog(1); expect("the rocker turns SLOW, DEEP on", L.dup_deep && config._bandwidth == BANDWIDTH_100);
+      jog(-1); expect("...and off, either way", !L.dup_deep && config._bandwidth == bw0);
+      jog_hold(1, 2000); expect("holding the rocker: one change only", L.dup_deep);
+      jog(1); expect("off again", !L.dup_deep);
+      tap(120, 266); keyl("MENU");
+      expect("leaving the screen in DEEP puts the bandwidth back", !L.dup_deep && config._bandwidth == bw0 && L.view == LV_MENU);
+      L.sel = LM_FILTER; push(); push(); keyl("MHz"); keyl("MHz");
+      expect("back in the duplexer test, FAST", L.view == LV_DUP && !L.dup_deep && !L.dup_zoom);
       keyl("ZOOM"); }
     dup_notch = 927e6;
     keyl("FREQ"); keyl("MHz"); keyl("MHz");
